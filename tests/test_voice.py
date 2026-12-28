@@ -9,9 +9,11 @@ from unittest.mock import patch
 from aiohttp import web, WSMsgType
 from aiohttp.test_utils import AioHTTPTestCase, TestServer
 
-from packages.echo_harness.chat import ARK_BASE, ARK_MODEL, chat_config
+from packages.providers.volc.llm import BASE as ARK_BASE, MODEL as ARK_MODEL
+from packages.providers.registry import chat_config, role_config
 from server.app import create_app
-from server.providers import breeze, volc
+from packages.providers.breeze import tts as breeze
+from packages.providers.volc import asr as volc
 
 
 def result(text, final):
@@ -20,7 +22,11 @@ def result(text, final):
                        -2 if final else 1, len(payload)) + payload
 
 
-def doubles(log):
+def sse(text):
+    return "data: " + json.dumps({"choices":[{"delta":{"content":text}}]}) + "\n\n"
+
+
+def doubles(log, release=None):
     async def asr(request):
         assert request.headers["X-Api-Key"] == "fake-asr"
         ws = web.WebSocketResponse()
@@ -43,9 +49,29 @@ def doubles(log):
 
     async def llm(request):
         assert request.headers["Authorization"] == "Bearer fake-llm"
-        text = (await request.json())["messages"][-1]["content"]
-        log.append(("llm", text))
-        return web.json_response({"choices": [{"message":{"content": "听到了。"}}]})
+        body = await request.json()
+        assert body["stream"]
+        role = body["model"]
+        text = body["messages"][-1]["content"]
+        if role == "talker":
+            payload = json.loads(text)
+            log.append((role, payload["回答要点"]))
+            if payload["问题"] == "测试并行":
+                answer = "第二步，检查播放结果。" if payload["已说"] else "第一步，先验证声音。"
+                log.append(("prefix", payload["已说"]))
+            else:
+                answer = "听到了。"
+        else:
+            log.append(("llm", text))
+            if text == "测试并行":
+                response = web.StreamResponse(headers={"Content-Type":"text/event-stream"})
+                await response.prepare(request)
+                await response.write(sse("第一步是验证声音是否正常。").encode())
+                await asyncio.wait_for(release.wait(), 6)
+                await response.write((sse("第二步是检查播放结果。")+"data: [DONE]\n\n").encode())
+                return response
+            answer = "简短问候。"
+        return web.Response(content_type="text/event-stream", text=sse(answer)+"data: [DONE]\n\n")
 
     async def tts(request):
         assert request.headers["xi-api-key"] == "fake-tts"
@@ -68,14 +94,15 @@ def doubles(log):
 class VoiceTest(AioHTTPTestCase):
     async def get_application(self):
         self.log = []
-        remote = TestServer(doubles(self.log))
+        self.release = asyncio.Event()
+        remote = TestServer(doubles(self.log, self.release))
         await remote.start_server()
         self.addAsyncCleanup(remote.close)
         self.enterContext(patch.object(volc, "URL", str(remote.make_url("/asr").with_scheme("ws"))))
         self.enterContext(patch.object(breeze, "URL", str(remote.make_url("/tts"))))
         self.enterContext(patch.dict(os.environ, {
             "VOLC_API_KEY":"fake-asr", "TTS":"fake-tts", "LLM_API_KEY":"fake-llm",
-            "LLM_BASE_URL":str(remote.make_url("/")), "ASR_PROVIDER":"volc", "TTS_PROVIDER":"breeze",
+            "LLM_MODEL":"harness", "TALKER_MODEL":"talker", "LLM_BASE_URL":str(remote.make_url("/")), "ASR_PROVIDER":"volc", "TTS_PROVIDER":"breeze",
             "NO_PROXY":"127.0.0.1,localhost",
         }, clear=True))
         return create_app()
@@ -92,11 +119,11 @@ class VoiceTest(AioHTTPTestCase):
                 if msg.type == WSMsgType.BINARY:
                     packets.append(len(msg.data))
                 else:
-                    events.append(msg.json()["type"])
+                    if msg.json()["type"] != "tws": events.append(msg.json()["type"])
             self.assertEqual(events, ["partial","transcript","llm","reply","tts","done"])
             self.assertEqual(sum(packets), 9600)
             self.assertTrue(all(size % 2 == 0 for size in packets))
-            self.assertEqual(self.log, [("asr",6400),("llm","你好"),("tts","听到了。")])
+            self.assertEqual(self.log, [("asr",6400),("llm","你好"),("talker","简短问候。"),("tts","听到了。")])
 
     async def test_bypass(self):
         for mode in ("text", "preview"):
@@ -104,7 +131,7 @@ class VoiceTest(AioHTTPTestCase):
                 await ws.send_json({"mode":mode, "text":"试听"})
                 async for msg in ws:
                     pass
-        self.assertEqual(self.log, [("llm","试听"),("tts","听到了。"),("tts","试听")])
+        self.assertEqual(self.log, [("llm","试听"),("talker","简短问候。"),("tts","听到了。"),("tts","试听")])
 
     async def test_missing_key(self):
         for name in ("VOLC_API_KEY","VOLC_ACCESS_TOKEN","VOLC_APP_ID"):
@@ -154,3 +181,40 @@ class VoiceTest(AioHTTPTestCase):
     async def test_provider_error(self):
         with self.assertRaisesRegex(RuntimeError, "45000001"):
             volc.parse(struct.pack(">BBBBII", 17, 240, 16, 0, 45000001, 0))
+
+    async def test_think_first_audio_before_harness_end(self):
+        phases, reply, samples = [], "", 0
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json({"mode":"text", "text":"测试并行"})
+            async for msg in ws:
+                if msg.type == WSMsgType.BINARY:
+                    if not samples:
+                        self.assertEqual(phases, ["harness.start", "talker.think"])
+                        self.release.set()
+                    samples += len(msg.data)//2
+                    await ws.send_json({"type":"playback","samples":samples})
+                else:
+                    event = msg.json()
+                    if event["type"] == "tws":
+                        phases.append(event["phase"])
+                    if event["type"] == "reply":
+                        reply = event["text"]
+                    if event["type"] == "error":
+                        self.fail(str(event))
+                    if event["type"] == "done":
+                        break
+        self.assertEqual(phases, ["harness.start","talker.think","harness.done","talker.final"])
+        self.assertEqual(reply, "第一步，先验证声音。第二步，检查播放结果。")
+        self.assertIn(("prefix", "第一步，先验证声音。"), self.log)
+        self.assertGreaterEqual(samples, 9600)
+
+    async def test_independent_provider_selection(self):
+        with patch.dict(os.environ, {"byte_llm": "ark", "DEEPSEEK_API_KEY": "deep",
+                                     "TALKER_PROVIDER": "deepseek"}, clear=True):
+            self.assertEqual(role_config("HARNESS"), (ARK_BASE, ARK_MODEL, "ark"))
+            self.assertEqual(role_config("TALKER"), ("https://api.deepseek.com", "deepseek-flash", "deep"))
+            os.environ["TALKER_BASE_URL"] = "https://example.org"
+            self.assertIsNone(role_config("TALKER")[2])
+            self.assertFalse((await (await self.client.get("/api/config")).json())["ready"]["llm"])
+            os.environ["TALKER_API_KEY"] = "custom"
+            self.assertEqual(role_config("TALKER")[2], "custom")

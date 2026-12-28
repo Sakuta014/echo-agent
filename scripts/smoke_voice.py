@@ -13,6 +13,8 @@ async def turn(client, pcm=None):
     audio = bytearray()
     expected = iter(["asr", "transcript", "llm", "reply", "tts", "done"]
                     if pcm else ["transcript", "tts", "done"])
+    phases = []
+    replied = False
     async with client.ws_connect("/api/turn") as ws:
         if pcm:
             await ws.send_json({"mode": "voice"})
@@ -33,15 +35,25 @@ async def turn(client, pcm=None):
             kind = event["type"]
             if kind == "error":
                 raise RuntimeError(f'{event["stage"]} failed: {event["message"]}')
+            if kind == "tws":
+                phases.append(event["phase"])
+                print("TWS", event["phase"])
+                continue
+            if kind == "reply" and replied:
+                continue
             if kind == "partial":
                 continue
             if kind != next(expected, None):
                 raise RuntimeError(f"Unexpected event: {kind}")
+            if kind == "reply":
+                replied = True
             if kind in ("transcript", "reply"):
                 print(kind, event["text"])
             if kind == "tts" and event["rate"] != 24000:
                 raise RuntimeError("Expected 24 kHz audio")
             if kind == "done":
+                if pcm and not {"harness.start", "harness.done", "talker.final"} <= set(phases):
+                    raise RuntimeError("Missing Think-First events")
                 if not any(audio) or len(audio) % 2:
                     raise RuntimeError("Missing, silent or incomplete PCM")
                 print(f"Received {len(audio) / 48000:.2f}s of audio")

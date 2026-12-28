@@ -5,7 +5,7 @@ from uuid import uuid4
 from alicization.harness.backends.types import (
     BackendCapabilities, BackendEvent, BackendSession, PreflightReport, Receipt,
 )
-from packages.echo_harness import LoopbackReasoner, Reasoner
+from packages.harness import LoopbackReasoner, Reasoner
 
 
 class EchoBackend:
@@ -108,7 +108,7 @@ class ChatBackend(EchoBackend):
 
     async def run(self, session_id, instruction):
         import aiohttp
-        from packages.echo_harness.chat import ChatReasoner
+        from packages.harness.agent import ChatReasoner
 
         if self.http is None:
             self.http = aiohttp.ClientSession(

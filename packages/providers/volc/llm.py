@@ -1,0 +1,18 @@
+"""Volcengine Ark chat settings."""
+import os
+
+BASE = "https://ark.cn-beijing.volces.com/api/v3"
+MODEL = "doubao-seed-2-2-turbo-261215"
+
+
+def api_key():
+    return os.getenv("byte_llm")
+
+
+def options(model):
+    return {"thinking": {"type": "disabled"}} if model.startswith("doubao-seed-2") else {}
+
+
+def stream(http, base, model, key, messages, limit):
+    from ..openai_compatible.llm import completion
+    return completion(http, base, model, key, messages, limit, **options(model))

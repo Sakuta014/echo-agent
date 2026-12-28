@@ -62,7 +62,7 @@ class BackendTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(close)
         session = await backend.create_session()
         events = backend.events(session)
-        with patch("packages.echo_harness.chat.ChatReasoner.run", return_value="回答") as chat:
+        with patch("packages.harness.agent.ChatReasoner.run", return_value="回答") as chat:
             await backend.prompt(session, "问题")
             async with asyncio.timeout(2):
                 await anext(events)

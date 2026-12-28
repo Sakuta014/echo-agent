@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id)
 const tabs = [...document.querySelectorAll('nav button')]
 let mode, active
 const config = await fetch('/api/config').then(r => r.json())
-for (const [key, label, name] of [['asr','ASR',config.asr],['llm','LLM',config.model],['tts','TTS',config.tts]]) {
+for (const [key, label, name] of [['asr','ASR',config.asr],['llm','Harness',config.model],['llm','Talker',config.talker],['tts','TTS',config.tts]]) {
   const card = document.createElement('div')
   const ready = config.ready[key]
   card.className = ready ? 'ready' : ''
@@ -66,6 +66,10 @@ function play(t, data) {
   t.count++
   src.onended = () => {
     t.count--
+    t.played = (t.played || 0) + pcm.length
+    if (active === t && t.ws.readyState === 1 && !t.done && mode !== 'preview') {
+      t.ws.send(JSON.stringify({type:'playback', samples:t.played}))
+    }
     if (t.done && !t.count) finish(t,'播放完成')
   }
   $('state').textContent = '正在播放…'
@@ -81,6 +85,7 @@ async function start() {
   $('cancel').disabled = false
   $('answer').textContent = $('heard').textContent = '—'
   $('metrics').textContent = ''
+  $('trace').textContent = mode === 'preview' ? '' : 'Think-First'
   $('state').textContent = '连接中…'
   try {
     await t.ctx.resume()
@@ -121,6 +126,11 @@ async function start() {
       const event = JSON.parse(data)
       switch (event.type) {
         case 'partial': case 'transcript': $('heard').textContent = event.text; break
+        case 'tws': {
+          const label = {'harness.start':'生成要点','talker.think':'分段表达','harness.done':'要点完成','talker.final':'收尾表达'}
+          $('trace').textContent += '  ·  ' + label[event.phase]
+          break
+        }
         case 'llm': $('state').textContent = '等待模型回答…'; break
         case 'reply': $('answer').textContent = event.text; break
         case 'tts': t.rate = event.rate; $('state').textContent = '合成语音中…'; break

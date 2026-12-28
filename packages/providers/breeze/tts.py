@@ -13,7 +13,7 @@ class BreezeTTS:
     async def stream(self, text):
         if not os.getenv("TTS"):
             raise ValueError("缺少 TTS 密钥")
-        voice = os.getenv("BREEZE_VOICE_ID", "voc_t8fg3jzdg7yu")
+        voice = voice_id()
         if not re.fullmatch(r"[\w-]+", voice):
             raise ValueError("无效的 BREEZE_VOICE_ID")
         async with self.http.post(
@@ -34,3 +34,14 @@ class BreezeTTS:
                 tail = data[end:]
             if tail:
                 raise RuntimeError("Breeze 音频帧不完整")
+
+
+create = BreezeTTS
+
+
+def configured():
+    return bool(os.getenv("TTS"))
+
+
+def voice_id():
+    return os.getenv("BREEZE_VOICE_ID", "voc_t8fg3jzdg7yu")

@@ -1,0 +1,46 @@
+"""Alicization schedules F/A; Echo supplies independent cloud streams and playback feedback."""
+import sys
+from contextlib import aclosing
+from pathlib import Path
+
+from packages.harness.agent import StreamingHarness
+from packages.talker.text import Talker
+
+SOURCE = Path(__file__).resolve().parents[2] / "vendor/Alicization/src"
+if not (SOURCE / "alicization/brain/tws").is_dir():
+    raise ImportError("Run git submodule update --init vendor/Alicization")
+if str(SOURCE) not in sys.path:
+    sys.path.insert(0, str(SOURCE))
+
+from alicization.brain.tws import PlaybackMonitor, StreamPiece, TurnContext, TwsConfig, TwsTurnEngine
+from alicization.brain.tws.pace import estimate_tokens
+
+
+class CloudStreams:
+    def __init__(self, http, emit):
+        self.harness = StreamingHarness(http)
+        self.talker = Talker(http)
+        self.emit = emit
+
+    async def stream_think(self, ctx, **kwargs):
+        await self.emit("tws", phase="harness.start")
+        async with aclosing(self.harness.formulate(ctx.messages[-1]["content"])) as stream:
+            async for delta in stream:
+                yield StreamPiece(reasoning=delta, reasoning_tokens=max(1, estimate_tokens(delta)))
+        await self.emit("tws", phase="harness.done")
+        # No direct answer on F. An empty direct continuation forces the engine
+        # through the final Talker path even for a one-word question.
+        yield StreamPiece(think_closed=True, finish_reason="stop")
+
+    async def stream_speak(self, ctx, *, kind, thought, spoken, **kwargs):
+        if kind not in ("think", "final"):
+            raise RuntimeError("仅支持 Think-First")
+        await self.emit("tws", phase="talker."+kind)
+        response = self.talker.speak(ctx.messages[-1]["content"], thought, spoken, kind == "final")
+        async with aclosing(response) as stream:
+            async for text in stream:
+                yield StreamPiece(text=text, text_tokens=max(1, estimate_tokens(text)))
+        yield StreamPiece(finish_reason="stop")
+
+    async def probe_once(self, *args, **kwargs):
+        raise RuntimeError("未启用额外校验模型")

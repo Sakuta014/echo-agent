@@ -1,15 +1,14 @@
 """One WebSocket per utterance. Closing it cancels the active cloud request."""
 import asyncio
-import os
-import uuid
+import json
 from pathlib import Path
 
 import aiohttp
 from aiohttp import web, WSMsgType
 
-from packages.echo_harness.chat import ChatReasoner, chat_config
-from .providers import volc
-from .providers import ASR_PROVIDERS, TTS_PROVIDERS, select
+from packages.providers.registry import audio_config, role_config
+from packages.runtime.coordinator import turn
+from packages.runtime.tws.think_first import ThinkFirst
 
 WEB = Path(__file__).resolve().parents[1] / "clients" / "web"
 LIMIT = 2 * 1024 * 1024
@@ -43,69 +42,12 @@ async def loopback(request):
 
 
 async def config(request):
-    _, model, key = chat_config()
-    return web.json_response({
-        "asr": os.getenv("ASR_PROVIDER", "volc"), "tts": os.getenv("TTS_PROVIDER", "breeze"),
-        "model": model,
-        "voice": os.getenv("BREEZE_VOICE_ID", "voc_t8fg3jzdg7yu"),
-        "ready": {"asr": volc.configured(),
-                  "llm": bool(key),
-                  "tts": bool(os.getenv("TTS"))}})
-
-
-async def turn(ws, http, start, queue):
-    stage = "input"
-
-    async def emit(kind, **data):
-        await ws.send_json({"type": kind, **data})
-
-    async def chunks():
-        while (chunk := await queue.get()) is not None:
-            yield chunk
-
-    try:
-        mode = start.get("mode")
-        if mode not in ("voice", "text", "preview"):
-            raise ValueError("无效模式")
-        text = start.get("text", "").strip()
-        if mode == "voice":
-            stage = "asr"
-            await emit(stage)
-            asr = select("ASR", ASR_PROVIDERS, "volc", http)
-            async with asyncio.timeout(85):
-                text = (await asr.recognize(chunks(), lambda s: emit("partial", text=s))).strip()
-        if not text or len(text) > 2000:
-            raise ValueError("未识别到语音或输入超过 2000 字")
-        await emit("transcript", text=text)
-        if mode != "preview":
-            stage = "llm"
-            await emit(stage)
-            text = await ChatReasoner(http).run(uuid.uuid4().hex, text)
-            await emit("reply", text=text)
-        stage = "tts"
-        if len(text) > 1000:
-            raise ValueError("超过单次合成的 1000 字限制")
-        tts = select("TTS", TTS_PROVIDERS, "breeze", http)
-        await emit(stage, rate=tts.rate)
-        sent = False
-        async for pcm in tts.stream(text):
-            await ws.send_bytes(pcm)
-            sent = True
-        if not sent:
-            raise RuntimeError("空音频")
-        await emit("done")
-    except Exception as exc:
-        if not ws.closed:
-            message = type(exc).__name__
-            if isinstance(exc, aiohttp.ClientResponseError):
-                message = f"HTTP {exc.status}，请检查鉴权、资源或额度"
-            elif type(exc) in (RuntimeError, ValueError):
-                message = str(exc)
-            elif isinstance(exc, TimeoutError):
-                message = "服务超时"
-            await emit("error", stage=stage, message=message)
-    finally:
-        await ws.close()
+    base, model, key = role_config("HARNESS")
+    talker_base, talker, talker_key = role_config("TALKER")
+    info = audio_config()
+    info.update(model=model, talker=talker, strategy="think_first")
+    info["ready"]["llm"] = bool(base and model and key and talker_base and talker and talker_key)
+    return web.json_response(info)
 
 
 async def voice(request):
@@ -117,7 +59,8 @@ async def voice(request):
         start = await ws.receive_json(timeout=10)
         if not isinstance(start, dict):
             raise ValueError()
-        task = asyncio.create_task(turn(ws, request.app[HTTP], start, queue))
+        flow = ThinkFirst()
+        task = asyncio.create_task(turn(ws, request.app[HTTP], start, queue, flow))
         recording = start.get("mode") == "voice"
         size = 0
         async for msg in ws:
@@ -129,6 +72,11 @@ async def voice(request):
             elif recording and msg.type == WSMsgType.TEXT and msg.data == "stop":
                 queue.put_nowait(None)
                 recording = False
+            elif not recording and msg.type == WSMsgType.TEXT:
+                ack = json.loads(msg.data)
+                if not isinstance(ack, dict) or ack.get("type") != "playback":
+                    raise ValueError()
+                flow.feedback(ack.get("samples"))
             else:
                 break
     except (ValueError, TypeError, asyncio.QueueFull, TimeoutError):

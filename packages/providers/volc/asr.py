@@ -102,3 +102,6 @@ class VolcASR:
                 for task in (reader, sender):
                     task.cancel()
                 await asyncio.gather(sender, reader, return_exceptions=True)
+
+
+create = VolcASR

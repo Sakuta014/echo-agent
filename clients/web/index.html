@@ -18,7 +18,7 @@ button[aria-pressed=true]{background:white;color:#3546be;box-shadow:0 2px 6px #2
 #go{background:#404fc7;color:white;flex:1}button:disabled{opacity:.55;cursor:default}
 textarea{width:100%;padding:14px;border:1px solid #dce1ef;resize:vertical;margin:22px 0 12px}
 output{display:block;margin:18px 0 0;color:#3748b2}
-#providers{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:20px}
+#providers{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:20px}
 #providers div{border-top:2px solid #ccd2e0;padding-top:9px;overflow-wrap:anywhere}
 #providers .ready{border-color:#149574}
 p{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 17px}
@@ -34,7 +34,7 @@ footer{margin:16px 4px;flex-wrap:wrap}#meta{margin-top:10px;display:block}
 <textarea id="input" maxlength="1000" rows="3" aria-label="输入文本" placeholder="输入一段文字"></textarea>
 <div class="row"><button id="go">开始录音</button><button id="cancel" disabled>取消</button></div>
 <output id="state" aria-live="polite">正在加载配置…</output>
-<article><small>输入 / 实时转写</small><p id="heard">—</p><small>模型回复</small><p id="answer">—</p><small id="metrics"></small></article>
+<small id="trace" style="display:block;overflow-wrap:anywhere"></small><article><small>输入 / 实时转写</small><p id="heard">—</p><small>模型回复</small><p id="answer">—</p><small id="metrics"></small></article>
 </section>
 <footer><span>单轮对话 · 录音最长 60 秒</span><span>对话使用云端服务，试听仅调用 TTS</span></footer>
 <small id="meta"></small>
