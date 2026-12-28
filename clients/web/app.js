@@ -7,13 +7,14 @@ for (const [key, label, name] of [['asr','ASR',config.asr],['llm','Harness',conf
   const ready = config.ready[key]
   card.className = ready ? 'ready' : ''
   const caption = document.createElement('small')
-  caption.textContent = label + (ready ? ' · 已配置' : ' · 缺密钥')
+  caption.textContent = label + (ready ? ' · 已配置' : ' · 需配置')
   card.append(caption, document.createElement('br'), name)
   $('providers').append(card)
 }
 $('meta').textContent = '音色 ID · ' + config.voice
 const missing = Object.keys(config.ready).filter(k=>!config.ready[k])
-$('summary').textContent += missing.length ? ' · 缺少 ' + missing.join('、').toUpperCase() : ' · 已配置'
+$('summary').textContent += config.tts_error ? ' · ' + config.tts_error :
+  missing.length ? ' · 缺少 ' + missing.join('、').toUpperCase() : ' · 已配置'
 const status = text => $('state').textContent = text
 const canvas = document.querySelector('canvas')
 const pen = canvas.getContext('2d')
@@ -21,7 +22,48 @@ const color = pen.createLinearGradient(70,60,430,450)
 color.addColorStop(0,'#23cfc0')
 color.addColorStop(.48,'#3963f6')
 color.addColorStop(1,'#ac52f3')
+function waveform(id) {
+  const ctx=$(id).getContext('2d')
+  const levels=new Float32Array(75)
+  ctx.strokeStyle=getComputedStyle($(id)).color
+  ctx.lineWidth=5
+  ctx.lineCap='round'
+  return level=>{
+    if (level===null) levels.fill(0)
+    else {
+      levels.copyWithin(0,1)
+      levels[levels.length-1]=Math.min(1,Math.sqrt(Math.max(0,level-.004)*5))
+    }
+    ctx.clearRect(0,0,600,68)
+    levels.forEach((v,i)=>{
+      ctx.globalAlpha=.23+.77*v
+      ctx.beginPath()
+      ctx.moveTo(i*8+4,33-v*29)
+      ctx.lineTo(i*8+4,35+v*29)
+      ctx.stroke()
+    })
+  }
+}
+const micWave=waveform('micWave'), ttsWave=waveform('ttsWave')
+const outputSamples=new Float32Array(2048)
+function drawAudio(s,time) {
+  if (!s) {
+    micWave(null)
+    ttsWave(null)
+    return
+  }
+  if (time-s.lastSample<36) return
+  s.lastSample=time
+  micWave(s.muted?null:s.inputRms || 0)
+  let power=0
+  if (s.output && s.turn?.sources.size) {
+    s.output.getFloatTimeDomainData(outputSamples)
+    for (const x of outputSamples) power+=x*x
+  }
+  ttsWave(Math.sqrt(power/outputSamples.length))
+}
 function draw(time=0) {
+  drawAudio(active,time)
   pen.clearRect(0,0,540,540)
   pen.strokeStyle = color
   pen.lineWidth = 2.2
@@ -53,7 +95,7 @@ function choose(next) {
   $('mute').hidden = $('cancel').hidden = true
   $('go').className = ''
   $('go').textContent = {voice:'开始通话',text:'发送并朗读',preview:'合成并播放'}[mode]
-  $('hint').textContent = voice ? '停顿后自动回复，说话即可打断' : ''
+  $('hint').textContent = voice ? '停顿后自动回复，播放时说话可打断' : ''
   status(voice ? '准备好了吗？' : '等待输入')
   draw()
 }
@@ -75,11 +117,33 @@ function show(p,text) {
   p.textContent = text
   $('log').scrollTop = $('log').scrollHeight
 }
+function startRow(t, round) {
+  const row = $('rounds').insertRow(0)
+  row.className='live'
+  row.insertCell().textContent=round
+  t.cells={}
+  for (const key of ['asr','harness','talker','tts','total']) {
+    t.cells[key]=row.insertCell()
+    t.cells[key].textContent='—'
+  }
+  $('rounds').closest('.scroll').scrollTop=0
+}
+function mark(t,key,ms) {
+  const cell=t.cells[key]
+  if (cell?.textContent==='—' && Number.isFinite(ms)) cell.textContent=Math.round(ms)
+}
 function endTurn(s, interrupted=false) {
   const t = s.turn
   if (!t) return
   s.turn = null
-  t.ws.close()
+  if (mode==='voice') {
+    $('cancel').hidden=true
+    $('hint').textContent='停顿后自动回复，播放时说话可打断'
+  }
+  const row=t.cells.total.parentNode
+  row.className=interrupted?'cut':''
+  if (interrupted) row.cells[0].textContent+='*'
+  if (mode!=='voice' || !t.done) t.ws.close()
   for (const src of t.sources) src.stop()
   if (t.question && mode==='voice') {
     // Keep the question on interruption, never feed unplayed answers back.
@@ -92,6 +156,10 @@ function finish(s,message) {
   if (active!==s) return
   active = null
   endTurn(s,true)
+  s.socket?.close()
+  s.detector?.terminate()
+  clearTimeout(s.loadTimer)
+  $('vad').textContent='Silero VAD · 待机'
   clearInterval(s.timer)
   cancelAnimationFrame(s.frame)
   s.stream?.getTracks().forEach(track=>track.stop())
@@ -110,14 +178,20 @@ function complete(s,t) {
   else finish(s,'播放完成')
 }
 function play(s,t,data) {
-  if (!t.next) $('metrics').textContent = '首包音频 · '+Math.round(performance.now()-t.start)+' ms'
+  if (!t.next) {
+    if (mode==='voice') $('hint').textContent='播放时说话可打断'
+    const now=performance.now()
+    mark(t,'tts',now-t.synthesis)
+    mark(t,'total',now-t.start)
+    $('metrics').textContent = '提交至首包音频 · '+t.cells.total.textContent+' ms'
+  }
   const pcm = new Int16Array(data)
   const buffer = s.ctx.createBuffer(1,pcm.length,t.rate)
   const samples = buffer.getChannelData(0)
   for (let i=0;i<pcm.length;i++) samples[i]=pcm[i]/32768
   const src = s.ctx.createBufferSource()
   src.buffer=buffer
-  src.connect(s.ctx.destination)
+  src.connect(s.output || s.ctx.destination)
   const when = Math.max(s.ctx.currentTime+.02,t.next||0)
   t.next=when+buffer.duration
   t.sources.add(src)
@@ -134,15 +208,21 @@ function play(s,t,data) {
 }
 function send(t,data) {
   if (t.ws.readyState===0) t.pending.push(data)
-  else if (t.ws.readyState===1) t.ws.send(data)
+  else if (t.ws.readyState===1) {
+    if (data instanceof ArrayBuffer) t.firstInput ??= performance.now()
+    t.ws.send(data)
+  }
 }
 function begin(s,text='') {
   endTurn(s,true)
-  const ws = new WebSocket(new URL('/api/turn',location.href.replace(/^http/,'ws')))
+  const path=mode==='voice'?'/api/turn?persistent=1&trace=1':'/api/turn?trace=1'
+  const ws=s.socket?.readyState===WebSocket.OPEN ? s.socket :
+    (s.socket=new WebSocket(new URL(path,location.href.replace(/^http/,'ws'))))
   const t = s.turn = {ws,user:bubble('user'),sources:new Set(),played:0,start:performance.now(),
     pending:[],packet:[],frames:0,quiet:0,recording:mode==='voice',answer:''}
   show(t.user,text || '…')
   $('round').textContent='第 '+(++s.round)+' 轮'
+  startRow(t,s.round)
   $('metrics').textContent=''
   $('trace').textContent=mode==='preview'?'语音试听':'Think-First'
   status(t.recording?'正在听你说':'连接中…')
@@ -150,17 +230,26 @@ function begin(s,text='') {
   ws.onopen=()=>{
     if (s.turn!==t) return
     ws.send(JSON.stringify({mode,text,history:s.history}))
-    for (const data of t.pending) ws.send(data)
+    for (const data of t.pending) send(t,data)
     t.pending=[]
   }
+  if (ws.readyState===WebSocket.OPEN) ws.onopen()
   ws.onmessage=({data})=>{
     if (s.turn!==t) return
     if (data instanceof ArrayBuffer) return play(s,t,data)
     const e=JSON.parse(data)
+    if ((e.type==='partial' || e.type==='transcript') && e.text.trim())
+      mark(t,'asr',performance.now()-t.firstInput)
     switch(e.type) {
+      case 'transport':
+        if (!t.next) status(e.phase==='sent'?'模型请求已发出，等待首字':'连接超时，正在重连')
+        break
+      case 'latency': mark(t,e.role,e.ms); break
       case 'transcript': t.question=e.text; show(t.user,e.text); break
       case 'partial': show(t.user,e.text); break
       case 'tws': {
+        if (!t.next && (e.phase==='harness.start' || e.phase.startsWith('talker.')))
+          status(e.phase==='harness.start'?'正在连接要点模型':'正在连接回复模型')
         const labels={'harness.start':'生成要点','talker.think':'分段表达','harness.done':'要点完成','talker.final':'收尾表达'}
         $('trace').textContent+=' · '+(labels[e.phase] || e.phase)
         break
@@ -170,7 +259,7 @@ function begin(s,text='') {
         t.answer=e.text
         show(t.reply ||= bubble('assistant'),e.text)
         break
-      case 'tts': t.rate=e.rate; status('正在合成语音'); break
+      case 'tts': t.synthesis ??= performance.now(); t.rate=e.rate; status('正在合成语音'); break
       case 'done': t.done=true; complete(s,t); break
       case 'error':
         if (mode==='voice' && e.stage==='asr' && e.message.startsWith('未识别到语音')) {
@@ -184,11 +273,11 @@ function begin(s,text='') {
   return t
 }
 
-// Detect speech on 40 ms frames, batch five frames per ASR packet.
+// Five 32 ms frames per ASR packet.
 function flush(t) {
   if (!t.packet.length) return
-  const pcm=new Int16Array(t.packet.length*640)
-  t.packet.forEach((frame,i)=>pcm.set(frame,i*640))
+  const pcm=new Int16Array(t.packet.length*512)
+  t.packet.forEach((frame,i)=>pcm.set(frame,i*512))
   send(t,pcm.buffer)
   t.packet=[]
 }
@@ -196,6 +285,8 @@ function commit(t) {
   flush(t)
   t.recording=false
   t.start=performance.now()
+  $('cancel').hidden=false
+  $('hint').textContent='等待回复中，点「打断」可重新说'
   send(t,'stop')
   status('正在转写')
 }
@@ -204,34 +295,57 @@ function append(t,frame) {
   t.frames++
   if (t.packet.length===5) flush(t)
 }
-function capture(s,frame) {
+function loadVad(s) {
+  return new Promise((resolve,reject)=>{
+    const worker=s.detector=new Worker('/speech.js',{type:'module'})
+    const fail=()=>{
+      clearTimeout(s.loadTimer)
+      reject(new Error('Silero VAD 加载失败'))
+      if (active===s) finish(s,'Silero VAD 运行失败，请刷新重试')
+    }
+    worker.onerror=fail
+    s.loadTimer=setTimeout(fail,20000)
+    worker.onmessage=({data})=>{
+      if (data.ready) {
+        clearTimeout(s.loadTimer)
+        return resolve()
+      }
+      if (data.error || !Number.isFinite(data.probability)) return fail()
+      if (data.epoch===s.epoch) capture(s,data.frame,data.probability)
+    }
+  })
+}
+function capture(s,frame,probability) {
   if (active!==s || s.muted) return
+  $('vad').textContent='Silero · 人声 '+Math.round(probability*100)+'%'
   let energy=0
   for (const x of frame) energy+=x*x
   const rms=Math.sqrt(energy/frame.length)/32768
+  s.inputRms=rms
   s.level=Math.min(1,rms*14)
   const t=s.turn
-  const threshold=Math.max(.012,3*s.noise)
   if (t?.recording) {
     append(t,frame)
-    t.quiet=rms<threshold*.65 ? t.quiet+1 : 0
-    if (t.quiet>=18 || t.frames>=1495) commit(t)
+    t.quiet=probability<.35 ? t.quiet+1 : 0
+    if (t.quiet>=23 || t.frames>=1870) commit(t)
     return
   }
-  // Preserve the onset while waiting for sustained speech, including during playback.
-  s.pre.push(frame)
-  if (s.pre.length>10) s.pre.shift()
-  const playing=t?.sources.size>0
-  if (rms>threshold*(playing?1.8:1)) s.loud++
-  else {
-    s.loud=0
-    if (!playing) s.noise=.96*s.noise+.04*rms
+  // A submitted turn owns the call until playback starts or the user cancels.
+  if (t && !t.next) {
+    s.speechFrames=0
+    s.pre.length=0
+    return
   }
-  if (s.loud<(playing?5:3)) return
+  // Keep the stronger interruption threshold between playback chunks too.
+  s.pre.push(frame)
+  if (s.pre.length>13) s.pre.shift()
+  const playing=Boolean(t?.next)
+  s.speechFrames=probability>=(playing?.8:.6) ? s.speechFrames+1 : 0
+  if (s.speechFrames<(playing?7:4)) return
   const next=begin(s)
   for (const part of s.pre) append(next,part)
   s.pre=[]
-  s.loud=0
+  s.speechFrames=0
 }
 async function start() {
   const voice=mode==='voice'
@@ -239,13 +353,16 @@ async function start() {
   if (!voice && !text) return status('请先输入文字')
   const required=voice?['asr','llm','tts']:mode==='text'?['llm','tts']:['tts']
   const absent=required.filter(k=>!config.ready[k])
+  if (config.tts_error) return status(config.tts_error)
   if (absent.length) return status('请先配置 '+absent.join('、').toUpperCase()+' 密钥')
-  const s=active={ctx:new AudioContext(),history:[],round:0,pre:[],noise:.002,loud:0}
+  const s=active={ctx:new AudioContext(),history:[],round:0,pre:[],speechFrames:0,epoch:0}
   tabs.forEach(tab=>tab.disabled=true)
   $('input').disabled=true
   $('log').replaceChildren()
+  $('rounds').replaceChildren()
   $('round').textContent=$('trace').textContent=$('metrics').textContent=''
   $('cancel').hidden=voice
+  $('cancel').textContent=voice?'打断':'取消'
   $('go').disabled=!voice
   if (voice) {
     $('clock').textContent='00:00'
@@ -258,20 +375,30 @@ async function start() {
     await s.ctx.resume()
     if (active!==s) return
     if (!voice) return begin(s,text)
+    s.output=s.ctx.createAnalyser()
+    s.output.fftSize=outputSamples.length
+    s.output.connect(s.ctx.destination)
     s.mic=new AudioContext({sampleRate:16000})
-    await Promise.all([s.mic.resume(),s.mic.audioWorklet.addModule('/mic.js')])
+    status('正在加载 Silero VAD')
+    await Promise.all([s.mic.resume(),s.mic.audioWorklet.addModule('/mic.js'),loadVad(s)])
     if (active!==s) return
+    status('正在打开麦克风')
     s.stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}})
     if (active!==s) return s.stream.getTracks().forEach(track=>track.stop())
     s.stream.getAudioTracks()[0].onended=()=>finish(s,'麦克风已断开')
     s.node=new AudioWorkletNode(s.mic,'capture')
-    s.node.port.onmessage=({data})=>capture(s,data)
+    s.node.port.onmessage=({data})=>{
+      if (active===s && !s.muted) s.detector.postMessage({frame:data,epoch:s.epoch},[data.buffer])
+    }
     s.mic.createMediaStreamSource(s.stream).connect(s.node).connect(s.mic.destination)
     $('mute').hidden=false
     $('mute').textContent='静音'
     const connected=performance.now()
     s.timer=setInterval(()=>{
       const seconds=Math.floor((performance.now()-connected)/1000)
+      const t=s.turn
+      if (t && !t.recording && !t.next)
+        $('metrics').textContent='已等待 '+((performance.now()-t.start)/1000).toFixed(1)+' 秒'
       $('clock').textContent=[Math.floor(seconds/60),seconds%60].map(n=>String(n).padStart(2,'0')).join(':')
     },1000)
     listening(s)
@@ -282,11 +409,23 @@ $('mute').onclick=()=>{
   s.muted=!s.muted
   s.stream.getAudioTracks()[0].enabled=!s.muted
   s.pre=[]
-  s.level=s.loud=0
+  s.inputRms=s.level=s.speechFrames=0
+  s.epoch++
+  s.detector.postMessage({reset:true})
+  $('vad').textContent=s.muted?'Silero · 已静音':'Silero · 监听中'
   $('mute').textContent=s.muted?'取消静音':'静音'
   if (s.turn?.recording) commit(s.turn)
   if (!s.turn) listening(s)
 }
 $('go').onclick=()=>active?finish(active,'通话已结束'):start()
-$('cancel').onclick=()=>finish(active,'已取消')
+$('cancel').onclick=()=>{
+  const s=active
+  if (!s) return
+  if (mode!=='voice') return finish(s,'已取消')
+  endTurn(s,true)
+  s.speechFrames=0
+  s.pre.length=0
+  $('metrics').textContent='手动打断'
+  listening(s)
+}
 window.addEventListener('pagehide',()=>{if(active) finish(active,'已结束')})

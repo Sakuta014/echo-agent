@@ -2,7 +2,11 @@ import asyncio
 import aiohttp
 
 from packages.asr.registry import make_asr
+from packages.llm.registry import role_config
+from packages.llm.providers.volc.client import BASE as ARK
+from packages.llm.providers.openai_compatible.client import progress
 from packages.tts.registry import make_tts
+from packages.runtime.tws.think_first import SynthesisError
 
 
 def call_history(items):
@@ -20,11 +24,14 @@ def call_history(items):
     return messages
 
 
-async def turn(ws, http, start, queue, flow):
+async def turn(ws, http, start, queue, flow, session):
     stage = "input"
 
     async def emit(kind, **data):
         await ws.send_json({"type": kind, **data})
+
+    if session.trace:
+        progress.set(lambda phase: emit("transport", phase=phase))
 
     async def chunks():
         while (chunk := await queue.get()) is not None:
@@ -37,6 +44,9 @@ async def turn(ws, http, start, queue, flow):
         history = call_history(start.get("history", []))
         text = start.get("text", "").strip()
         if mode == "voice":
+            session.preconnect(http)
+            stage = "tts"
+            session.synthesizer(http).warm()
             stage = "asr"
             await emit(stage)
             asr = make_asr(http)
@@ -45,7 +55,9 @@ async def turn(ws, http, start, queue, flow):
         if not text or len(text) > 2000:
             raise ValueError("未识别到语音或输入超过 2000 字")
         await emit("transcript", text=text)
-        tts = make_tts(http)
+        stage = "tts"
+        tts = session.synthesizer(http)
+        tts.warm()
         if mode != "preview":
             stage = "tws"
             await emit("llm")
@@ -64,9 +76,13 @@ async def turn(ws, http, start, queue, flow):
                 raise RuntimeError("空音频")
         await emit("done")
     except Exception as exc:
+        if isinstance(exc, SynthesisError):
+            stage, exc = "tts", exc.__cause__
         if not ws.closed:
             message = type(exc).__name__
-            if isinstance(exc, aiohttp.ClientResponseError):
+            if isinstance(exc, aiohttp.ClientResponseError) and stage == "tts" and exc.status == 401:
+                message = "HTTP 401，语音合成鉴权失败，请检查 TTS 密钥"
+            elif isinstance(exc, aiohttp.ClientResponseError):
                 message = f"HTTP {exc.status}，请检查鉴权、资源或额度"
             elif type(exc) in (RuntimeError, ValueError):
                 message = str(exc)
@@ -74,4 +90,40 @@ async def turn(ws, http, start, queue, flow):
                 message = "服务超时"
             await emit("error", stage=stage, message=message)
     finally:
-        await ws.close()
+        if not session.persistent:
+            await ws.close()
+
+
+async def warm_ark(http):
+    # TLS only. No credentials, prompt or generation request.
+    try:
+        async with http.head(ARK + "/chat/completions", allow_redirects=False,
+                             timeout=aiohttp.ClientTimeout(total=3)) as response:
+            await response.read()
+    except (aiohttp.ClientError, TimeoutError):
+        pass
+
+
+class CallSession:
+    def __init__(self, persistent, trace=False):
+        self.persistent = persistent
+        self.trace = trace
+        self.warming = []
+        self.tts = None
+
+    def preconnect(self, http):
+        if not self.warming and role_config("HARNESS")[0] == ARK:
+            self.warming = [asyncio.create_task(warm_ark(http)) for _ in range(2)]
+
+    def synthesizer(self, http):
+        if self.tts is None:
+            self.tts = make_tts(http)
+        return self.tts
+
+    async def close(self):
+        for task in self.warming:
+            task.cancel()
+        if self.warming:
+            await asyncio.gather(*self.warming, return_exceptions=True)
+        if self.tts:
+            await self.tts.close()

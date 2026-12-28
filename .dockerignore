@@ -1,0 +1,12 @@
+**
+!requirements.txt
+!vendor/Alicization/src/**
+!integrations/**
+!packages/**
+!server/**
+!clients/web/**
+clients/web/vad/
+!scripts/fetch_vad.py
+**/__pycache__/
+**/.env*
+**/.git

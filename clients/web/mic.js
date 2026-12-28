@@ -1,6 +1,6 @@
-// Emit 40 ms of mono PCM16 at a time. The call stays open between utterances.
+// Silero V5 consumes 32 ms of mono PCM16 at 16 kHz.
 class Capture extends AudioWorkletProcessor {
-  samples = new Int16Array(640)
+  samples = new Int16Array(512)
   i = 0
   process(inputs) {
     for (const x of inputs[0][0] || []) {

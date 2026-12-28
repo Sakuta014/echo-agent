@@ -1,5 +1,6 @@
 """Alicization schedules F/A; Echo supplies independent cloud streams and playback feedback."""
 import sys
+from time import monotonic
 from contextlib import aclosing
 from pathlib import Path
 
@@ -21,11 +22,19 @@ class CloudStreams:
         self.harness = StreamingHarness(http)
         self.talker = Talker(http)
         self.emit = emit
+        self.reported = set()
+
+    async def first_text(self, role, started, text):
+        if role not in self.reported and text.strip():
+            self.reported.add(role)
+            await self.emit("latency", role=role, ms=round((monotonic() - started) * 1000))
 
     async def stream_think(self, ctx, **kwargs):
         await self.emit("tws", phase="harness.start")
+        started = monotonic()
         async with aclosing(self.harness.formulate(ctx.messages[-1]["content"], ctx.messages[:-1])) as stream:
             async for delta in stream:
+                await self.first_text("harness", started, delta)
                 yield StreamPiece(reasoning=delta, reasoning_tokens=max(1, estimate_tokens(delta)))
         await self.emit("tws", phase="harness.done")
         # No direct answer on F. An empty direct continuation forces the engine
@@ -36,9 +45,11 @@ class CloudStreams:
         if kind not in ("think", "final"):
             raise RuntimeError("仅支持 Think-First")
         await self.emit("tws", phase="talker."+kind)
+        started = monotonic()
         response = self.talker.speak(ctx.messages[-1]["content"], thought, spoken, kind == "final", ctx.messages[:-1])
         async with aclosing(response) as stream:
             async for text in stream:
+                await self.first_text("talker", started, text)
                 yield StreamPiece(text=text, text_tokens=max(1, estimate_tokens(text)))
         yield StreamPiece(finish_reason="stop")
 

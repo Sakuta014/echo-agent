@@ -1,4 +1,4 @@
-"""One WebSocket per utterance. Closing it cancels the active cloud request."""
+"""Optional persistent WebSocket per call. Closing it cancels the active cloud request."""
 import asyncio
 import json
 from pathlib import Path
@@ -8,8 +8,9 @@ from aiohttp import web, WSMsgType
 
 from packages.asr.registry import selected_asr
 from packages.llm.registry import role_config
+from packages.llm.providers.openai_compatible.client import transport_trace
 from packages.tts.registry import selected_tts
-from packages.runtime.coordinator import turn
+from packages.runtime.coordinator import CallSession, turn
 from packages.runtime.tws.think_first import ThinkFirst
 
 WEB = Path(__file__).resolve().parents[1] / "clients" / "web"
@@ -18,7 +19,9 @@ HTTP = web.AppKey("http", aiohttp.ClientSession)
 
 
 async def clients(app):
-    async with aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=60, connect=10)) as http:
+    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(keepalive_timeout=90),
+                                     trace_configs=[transport_trace()], trust_env=True,
+                                     timeout=aiohttp.ClientTimeout(total=60, connect=10)) as http:
         app[HTTP] = http
         yield
 
@@ -51,6 +54,7 @@ async def config(request):
     return web.json_response({
         "asr": asr_name, "tts": tts_name, "voice": tts.voice_id(),
         "model": model, "talker": talker, "strategy": "think_first",
+        "tts_error": tts.configuration_error() if tts_name == "breeze" else None,
         "ready": {
             "asr": asr.configured(),
             "tts": tts.configured(),
@@ -62,38 +66,44 @@ async def config(request):
 async def voice(request):
     ws = web.WebSocketResponse(max_msg_size=16384, heartbeat=20)
     await ws.prepare(request)
-    queue = asyncio.Queue(maxsize=320)
+    session = CallSession(request.query.get("persistent") == "1", request.query.get("trace") == "1")
     task = None
+    recording = False
     try:
-        start = await ws.receive_json(timeout=10)
-        if not isinstance(start, dict):
-            raise ValueError()
-        flow = ThinkFirst()
-        task = asyncio.create_task(turn(ws, request.app[HTTP], start, queue, flow))
-        recording = start.get("mode") == "voice"
-        size = 0
         async for msg in ws:
-            if recording and msg.type == WSMsgType.BINARY:
+            if msg.type == WSMsgType.TEXT and msg.data != "stop":
+                start = json.loads(msg.data)
+                if not isinstance(start, dict):
+                    raise ValueError()
+                if start.get("type") == "playback" and task and not recording:
+                    flow.feedback(start.get("samples"))
+                    continue
+                if task and (not session.persistent or not task.done()):
+                    raise ValueError()
+                queue = asyncio.Queue(maxsize=320)
+                flow = ThinkFirst()
+                task = asyncio.create_task(turn(ws, request.app[HTTP], start, queue, flow, session))
+                recording = start.get("mode") == "voice"
+                size = 0
+            elif recording and msg.type == WSMsgType.BINARY:
                 size += len(msg.data)
-                if size > 60 * 32000 or len(msg.data) % 2:
+                if size > 60 * 32000 or size % 2:
                     raise ValueError()
                 queue.put_nowait(msg.data)
             elif recording and msg.type == WSMsgType.TEXT and msg.data == "stop":
                 queue.put_nowait(None)
                 recording = False
-            elif not recording and msg.type == WSMsgType.TEXT:
-                ack = json.loads(msg.data)
-                if not isinstance(ack, dict) or ack.get("type") != "playback":
-                    raise ValueError()
-                flow.feedback(ack.get("samples"))
             else:
-                break
+                raise ValueError()
     except (ValueError, TypeError, asyncio.QueueFull, TimeoutError):
         await ws.close(code=1008, message=b"invalid input")
     finally:
-        if task:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        try:
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        finally:
+            await session.close()
     return ws
 
 
@@ -103,10 +113,13 @@ def create_app():
 
     async def page(request):
         return web.FileResponse(WEB / {"": "index.html", "loopback": "loopback.html",
-                                       "mic.js": "mic.js", "app.js": "app.js"}[request.path[1:]])
+                                       "mic.js": "mic.js", "app.js": "app.js",
+                                       "speech.js":"speech.js"}[request.path[1:]])
 
-    for path in ("/", "/loopback", "/mic.js", "/app.js"):
+    for path in ("/", "/loopback", "/mic.js", "/app.js", "/speech.js"):
         app.router.add_get(path, page)
+    if (WEB / "vad").is_dir():
+        app.router.add_static("/vad/", WEB / "vad")
     app.router.add_get("/api/config", config)
     app.router.add_get("/api/turn", voice)
     app.router.add_post("/api/loopback", loopback)

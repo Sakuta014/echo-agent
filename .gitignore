@@ -6,4 +6,5 @@ __pycache__/
 *.sqlite*
 recordings/
 node_modules/
+clients/web/vad/
 .DS_Store

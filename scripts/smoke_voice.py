@@ -41,7 +41,7 @@ async def turn(client, pcm=None):
                 continue
             if kind == "reply" and replied:
                 continue
-            if kind == "partial":
+            if kind in ("partial", "latency"):
                 continue
             if kind != next(expected, None):
                 raise RuntimeError(f"Unexpected event: {kind}")

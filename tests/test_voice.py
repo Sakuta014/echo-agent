@@ -26,7 +26,7 @@ def sse(text):
     return "data: " + json.dumps({"choices":[{"delta":{"content":text}}]}) + "\n\n"
 
 
-def doubles(log, release=None):
+def doubles(log, release=None, connections=None):
     async def asr(request):
         assert request.headers["X-Api-Key"] == "fake-asr"
         ws = web.WebSocketResponse()
@@ -76,20 +76,33 @@ def doubles(log, release=None):
         return web.Response(content_type="text/event-stream", text=sse(answer)+"data: [DONE]\n\n")
 
     async def tts(request):
+        if request.headers["xi-api-key"] == "rejected":
+            raise web.HTTPUnauthorized()
         assert request.headers["xi-api-key"] == "fake-tts"
-        body = await request.json()
-        assert body["model_id"] == "breeze-tts-2"
-        log.append(("tts", body["text"]))
-        response = web.StreamResponse(headers={"Content-Type": "audio/pcm"})
-        await response.prepare(request)
-        await response.write(bytes(101))
-        await asyncio.sleep(.01)
-        await response.write(bytes(9499))
-        return response
+        assert request.query["model_id"] == "breeze-tts-2.6"
+        connections.append(request.transport)
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_json({"type":"session.ready"})
+        async for msg in ws:
+            start = msg.json()
+            assert start["type"] == "turn.start"
+            turn = start["turn_id"]
+            await ws.send_json({"type":"turn.started", "turn_id":turn})
+            body = await ws.receive_json()
+            assert body["type"] == "text.append" and body["turn_id"] == turn
+            assert await ws.receive_json() == {"type":"turn.end","turn_id":turn}
+            log.append(("tts", body["text"]))
+            await ws.send_bytes(bytes(101))
+            await asyncio.sleep(.01)
+            await ws.send_bytes(bytes(9499))
+            await ws.send_json({"type":"turn.done", "turn_id":turn})
+            await ws.send_json({"type":"usage.committed", "turn_id":turn})
+        return ws
 
     app = web.Application()
     app.add_routes([web.get("/asr", asr), web.post("/chat/completions", llm),
-                    web.post("/tts/{voice}/stream", tts)])
+                    web.get("/tts/{voice}/stream-input-bidi", tts)])
     return app
 
 
@@ -97,7 +110,8 @@ class VoiceTest(AioHTTPTestCase):
     async def get_application(self):
         self.log = []
         self.release = asyncio.Event()
-        remote = TestServer(doubles(self.log, self.release))
+        self.connections = []
+        remote = TestServer(doubles(self.log, self.release, self.connections))
         await remote.start_server()
         self.addAsyncCleanup(remote.close)
         self.enterContext(patch.object(volc, "URL", str(remote.make_url("/asr").with_scheme("ws"))))
@@ -108,6 +122,23 @@ class VoiceTest(AioHTTPTestCase):
             "NO_PROXY":"127.0.0.1,localhost",
         }, clear=True))
         return create_app()
+
+    async def test_persistent_call(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn?persistent=1") as ws:
+            for _ in range(2):
+                await ws.send_json({"mode":"voice"})
+                await ws.send_bytes(bytes(6400))
+                await ws.send_str("stop")
+                size = 0
+                async for msg in ws:
+                    if msg.type == WSMsgType.BINARY:
+                        size += len(msg.data)
+                    elif msg.json()["type"] == "done":
+                        break
+                    else:
+                        self.assertNotEqual(msg.json()["type"], "error")
+                self.assertEqual(size, 9600)
+        self.assertEqual(len(self.connections), 1)
 
     async def test_voice(self):
         async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
@@ -122,7 +153,7 @@ class VoiceTest(AioHTTPTestCase):
                     packets.append(len(msg.data))
                 else:
                     if msg.json()["type"] != "tws": events.append(msg.json()["type"])
-            self.assertEqual(events, ["partial","transcript","llm","reply","tts","done"])
+            self.assertEqual(events, ["partial","transcript","llm","latency","latency","reply","tts","done"])
             self.assertEqual(sum(packets), 9600)
             self.assertTrue(all(size % 2 == 0 for size in packets))
             self.assertEqual(self.log, [("asr",6400),("llm","你好"),("talker","简短问候。"),("tts","听到了。")])
@@ -154,6 +185,27 @@ class VoiceTest(AioHTTPTestCase):
                 async for msg in ws:
                     pass
         self.assertEqual(self.log, [("llm","试听"),("talker","简短问候。"),("tts","听到了。"),("tts","试听")])
+
+    async def test_duplicate_tts_key(self):
+        os.environ["byte_llm"] = "fake-tts"
+        info = await (await self.client.get("/api/config")).json()
+        self.assertFalse(info["ready"]["tts"])
+        self.assertIn("byte_llm", info["tts_error"])
+        self.assertNotIn("fake-tts", str(info))
+        async with self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json({"mode":"text", "text":"你好"})
+            await ws.receive_json()
+            error = await ws.receive_json()
+            self.assertEqual((error["type"], error["stage"]), ("error", "tts"))
+        self.assertEqual(self.log, [])
+
+    async def test_synthesis_unauthorized(self):
+        os.environ["TTS"] = "rejected"
+        async with self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json({"mode":"text", "text":"你好"})
+            events = [msg.json() async for msg in ws]
+        self.assertEqual(events[-1]["stage"], "tts")
+        self.assertIn("401", events[-1]["message"])
 
     async def test_missing_key(self):
         for name in ("VOLC_API_KEY","VOLC_ACCESS_TOKEN","VOLC_APP_ID"):
@@ -206,6 +258,7 @@ class VoiceTest(AioHTTPTestCase):
 
     async def test_think_first_audio_before_harness_end(self):
         phases, reply, samples = [], "", 0
+        timings = []
         async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
             await ws.send_json({"mode":"text", "text":"测试并行"})
             async for msg in ws:
@@ -217,6 +270,9 @@ class VoiceTest(AioHTTPTestCase):
                     await ws.send_json({"type":"playback","samples":samples})
                 else:
                     event = msg.json()
+                    if event["type"] == "latency":
+                        timings.append(event["role"])
+                        self.assertGreaterEqual(event["ms"], 0)
                     if event["type"] == "tws":
                         phases.append(event["phase"])
                     if event["type"] == "reply":
@@ -226,6 +282,7 @@ class VoiceTest(AioHTTPTestCase):
                     if event["type"] == "done":
                         break
         self.assertEqual(phases, ["harness.start","talker.think","harness.done","talker.final"])
+        self.assertEqual(timings, ["harness", "talker"])
         self.assertEqual(reply, "第一步，先验证声音。第二步，检查播放结果。")
         self.assertIn(("prefix", "第一步，先验证声音。"), self.log)
         self.assertGreaterEqual(samples, 9600)

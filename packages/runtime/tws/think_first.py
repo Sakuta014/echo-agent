@@ -5,6 +5,10 @@ from integrations.alicization.tws_backend import CloudStreams, TurnContext, TwsC
 from packages.runtime.playback import Playback
 
 
+class SynthesisError(Exception):
+    """Distinguish synthesis failures from concurrent model failures."""
+
+
 class ThinkFirst(Playback):
     async def run(self, http, question, emit, tts, send, history=()):
         self.rate = tts.rate
@@ -35,6 +39,12 @@ class ThinkFirst(Playback):
             await queue.put(None)
 
         async def synthesize():
+            try:
+                await play_segments()
+            except Exception as exc:
+                raise SynthesisError() from exc
+
+        async def play_segments():
             while (text := await queue.get()) is not None:
                 if not self.sent:
                     await emit("tts", rate=self.rate)
