@@ -99,5 +99,32 @@ class EchoBackend:
         self._sessions.clear()
 
 
-def create_backend():
-    return EchoBackend(LoopbackReasoner())
+class ChatBackend(EchoBackend):
+    """Create the HTTP client lazily on the upstream server's event loop."""
+
+    def __init__(self):
+        super().__init__(self)
+        self.http = None
+
+    async def run(self, session_id, instruction):
+        import aiohttp
+        from packages.echo_harness.chat import ChatReasoner
+
+        if self.http is None:
+            self.http = aiohttp.ClientSession(
+                trust_env=True, timeout=aiohttp.ClientTimeout(total=60, connect=10)
+            )
+        return await ChatReasoner(self.http).run(session_id, instruction)
+
+    async def close(self):
+        await super().close()
+        if self.http is not None:
+            await self.http.close()
+
+
+def create_backend(mode="loopback"):
+    if mode == "chat":
+        return ChatBackend()
+    if mode == "loopback":
+        return EchoBackend(LoopbackReasoner())
+    raise ValueError("Expected chat or loopback")

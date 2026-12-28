@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Echo Agent · 音频回环</title>
+<style>
+body{margin:0;background:#f3f5ef;color:#173c36;font:16px/1.6 system-ui}
+main{max-width:480px;margin:12vh auto;padding:28px}
+small{letter-spacing:2px;font-weight:700}
+h1{font-size:34px;margin:26px 0 8px}
+p{color:#536960}
+button{background:#176552;color:white;border:0;border-radius:14px;font:inherit;padding:14px;width:100%;cursor:pointer}
+button:disabled{opacity:.6}
+audio{display:block;width:100%;margin:16px 0}
+output{display:block;margin:20px 0;font-variant-numeric:tabular-nums}
+</style>
+<main>
+<small>ECHO / AUDIO LAB</small>
+<h1>音频回环测试</h1>
+<p>录制最多 15 秒，试听本地 Python 服务返回的原声。音频只在内存中处理，未调用模型。</p>
+<button>开始录音</button>
+<output aria-live="polite">等待录音</output>
+<audio controls></audio>
+</main>
+<script>
+const button = document.querySelector('button')
+const statusLine = document.querySelector('output')
+const player = document.querySelector('audio')
+let recorder, url
+button.onclick = async () => {
+  if (recorder?.state === 'recording') {
+    button.disabled = true
+    recorder.stop()
+    return
+  }
+  button.disabled = true
+  player.pause()
+  let stream
+  const release = () => stream?.getTracks().forEach(track => track.stop())
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio:true})
+    recorder = new MediaRecorder(stream)
+    const chunks = []
+    recorder.ondataavailable = e => chunks.push(e.data)
+    recorder.onstop = async () => {
+      clearTimeout(timer)
+      release()
+      button.disabled = true
+      button.textContent = '正在传输…'
+      try {
+        const body = new Blob(chunks, {type:recorder.mimeType})
+        const start = performance.now()
+        const res = await fetch('/api/loopback', {method:'POST', body})
+        if (!res.ok) throw Error('HTTP ' + res.status)
+        const audio = await res.blob()
+        if (url) URL.revokeObjectURL(url)
+        player.src = url = URL.createObjectURL(audio)
+        statusLine.value = '回传完成 · ' + audio.size + ' 字节 · 往返 ' + Math.round(performance.now()-start) + ' ms'
+      } catch (e) { statusLine.value = '回传失败 · ' + e.message }
+      finally { button.disabled = false; button.textContent = '重新录音' }
+    }
+    recorder.start()
+    const timer = setTimeout(() => {
+      if (recorder.state === 'recording') recorder.stop()
+    }, 15000)
+    button.textContent = '停止并回传'
+    statusLine.value = '正在录音…'
+  } catch (e) { release(); statusLine.value = '无法录音，请检查浏览器支持和麦克风权限 · ' + e.name }
+  button.disabled = false
+}
+</script>
+</html>

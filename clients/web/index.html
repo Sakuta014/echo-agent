@@ -1,72 +1,43 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Echo Agent · 音频回环</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Echo · 语音测试台</title>
 <style>
-body{margin:0;background:#f3f5ef;color:#173c36;font:16px/1.6 system-ui}
-main{max-width:480px;margin:12vh auto;padding:28px}
-small{letter-spacing:2px;font-weight:700}
-h1{font-size:34px;margin:26px 0 8px}
-p{color:#536960}
-button{background:#176552;color:white;border:0;border-radius:14px;font:inherit;padding:14px;width:100%;cursor:pointer}
-button:disabled{opacity:.6}
-audio{display:block;width:100%;margin:16px 0}
-output{display:block;margin:20px 0;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f5f9;color:#162144;font:15px/1.65 system-ui,sans-serif}
+main{max-width:790px;margin:auto;padding:6vh 20px}header,footer,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{font-size:20px;font-weight:700}svg{vertical-align:middle;margin-right:7px}
+a,small,footer{font-size:13px;color:#5a6785}h1{font-size:30px;letter-spacing:-1px;margin:32px 0 14px}
+section{background:white;border:1px solid #dfe3ef;border-radius:20px;padding:clamp(16px,4vw,30px);box-shadow:0 8px 25px #243a7510}
+nav{background:#edf0f7;padding:4px;gap:0;border-radius:13px}
+button,textarea{font:inherit;color:inherit;border:0;border-radius:10px}
+button{cursor:pointer;padding:10px 16px;background:#edf0f7;font-weight:600}
+nav button{flex:1;padding:8px 2px;color:#586583;font-size:14px}
+button[aria-pressed=true]{background:white;color:#3546be;box-shadow:0 2px 6px #29396e18}
+#go{background:#404fc7;color:white;flex:1}button:disabled{opacity:.55;cursor:default}
+textarea{width:100%;padding:14px;border:1px solid #dce1ef;resize:vertical;margin:22px 0 12px}
+output{display:block;margin:18px 0 0;color:#3748b2}
+#providers{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:20px}
+#providers div{border-top:2px solid #ccd2e0;padding-top:9px;overflow-wrap:anywhere}
+#providers .ready{border-color:#149574}
+p{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 17px}
+article{border-top:1px solid #e5e8f2;padding-top:18px;margin-top:18px}
+footer{margin:16px 4px;flex-wrap:wrap}#meta{margin-top:10px;display:block}
 </style>
 <main>
-<small>ECHO / AUDIO LAB</small>
-<h1>音频回环测试</h1>
-<p>录制最多 15 秒，试听本地 Python 服务返回的原声。音频只在内存中处理，未调用模型。</p>
-<button>开始录音</button>
-<output aria-live="polite">等待录音</output>
-<audio controls></audio>
+<header><div><svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="10" fill="#404fc7"/><path d="M6 14v4m5-9v14m5-18v22m5-17v12m5-8v4" stroke="white" stroke-width="2.4" stroke-linecap="round"/></svg>Echo</div><a href="/loopback">本地音频回环 ↗</a></header>
+<h1>语音测试台</h1>
+<div id="providers"></div>
+<section>
+<nav><button data-mode="voice">语音对话</button><button data-mode="text">文字对话</button><button data-mode="preview">语音试听</button></nav>
+<textarea id="input" maxlength="1000" rows="3" aria-label="输入文本" placeholder="输入一段文字"></textarea>
+<div class="row"><button id="go">开始录音</button><button id="cancel" disabled>取消</button></div>
+<output id="state" aria-live="polite">正在加载配置…</output>
+<article><small>输入 / 实时转写</small><p id="heard">—</p><small>模型回复</small><p id="answer">—</p><small id="metrics"></small></article>
+</section>
+<footer><span>单轮对话 · 录音最长 60 秒</span><span>对话使用云端服务，试听仅调用 TTS</span></footer>
+<small id="meta"></small>
 </main>
-<script>
-const button = document.querySelector('button')
-const statusLine = document.querySelector('output')
-const player = document.querySelector('audio')
-let recorder, url
-button.onclick = async () => {
-  if (recorder?.state === 'recording') {
-    button.disabled = true
-    recorder.stop()
-    return
-  }
-  button.disabled = true
-  player.pause()
-  let stream
-  const release = () => stream?.getTracks().forEach(track => track.stop())
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({audio:true})
-    recorder = new MediaRecorder(stream)
-    const chunks = []
-    recorder.ondataavailable = e => chunks.push(e.data)
-    recorder.onstop = async () => {
-      clearTimeout(timer)
-      release()
-      button.disabled = true
-      button.textContent = '正在传输…'
-      try {
-        const body = new Blob(chunks, {type:recorder.mimeType})
-        const start = performance.now()
-        const res = await fetch('/api/loopback', {method:'POST', body})
-        if (!res.ok) throw Error('HTTP ' + res.status)
-        const audio = await res.blob()
-        if (url) URL.revokeObjectURL(url)
-        player.src = url = URL.createObjectURL(audio)
-        statusLine.value = '回传完成 · ' + audio.size + ' 字节 · 往返 ' + Math.round(performance.now()-start) + ' ms'
-      } catch (e) { statusLine.value = '回传失败 · ' + e.message }
-      finally { button.disabled = false; button.textContent = '重新录音' }
-    }
-    recorder.start()
-    const timer = setTimeout(() => {
-      if (recorder.state === 'recording') recorder.stop()
-    }, 15000)
-    button.textContent = '停止并回传'
-    statusLine.value = '正在录音…'
-  } catch (e) { release(); statusLine.value = '无法录音，请检查浏览器支持和麦克风权限 · ' + e.name }
-  button.disabled = false
-}
-</script>
+<script type="module" src="/app.js"></script>
 </html>

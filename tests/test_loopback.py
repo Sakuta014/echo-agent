@@ -1,44 +1,26 @@
 import io
-import threading
-import unittest
-import wave
-from http.client import HTTPConnection
-from http.server import ThreadingHTTPServer
+from aiohttp.test_utils import AioHTTPTestCase
 
-from server.__main__ import Handler, LIMIT
+from server.app import create_app, LIMIT
 
 
-class LoopbackTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        cls.port = server.server_port
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        cls.addClassCleanup(server.server_close)
-        cls.addClassCleanup(server.shutdown)
+class LoopbackTest(AioHTTPTestCase):
+    async def get_application(self):
+        return create_app()
 
-    def request(self, body=None, mime="audio/wav", **headers):
-        conn = HTTPConnection("127.0.0.1", self.port, timeout=3)
-        self.addCleanup(conn.close)
-        if body is None:
-            conn.request("GET", "/")
-        else:
-            conn.request("POST", "/api/loopback", body, {"Content-Type": mime, **headers})
-        response = conn.getresponse()
-        return response.status, response.read()
+    async def test_page(self):
+        for path, label in [("/", "语音测试台"), ("/loopback", "MediaRecorder")]:
+            response = await self.client.get(path)
+            self.assertIn(label, await response.text())
 
-    def test_page(self):
-        self.assertIn(b"MediaRecorder", self.request()[1])
+    async def test_audio(self):
+        pcm = bytes(3200)
+        response = await self.client.post("/api/loopback", data=pcm, headers={"Content-Type":"audio/wav"})
+        self.assertEqual(await response.read(), pcm)
 
-    def test_audio(self):
-        buf = io.BytesIO()
-        with wave.open(buf, "wb") as wav:
-            wav.setparams((1, 2, 16000, 0, "NONE", ""))
-            wav.writeframes(bytes(3200))
-        data = buf.getvalue()
-        self.assertEqual(self.request(data), (200, data))
-
-    def test_invalid_requests(self):
-        self.assertEqual(self.request(b"x", "text/html")[0], 415)
-        self.assertEqual(self.request(b"x", Origin="https://example.org")[0], 403)
-        self.assertEqual(self.request(b"", **{"Content-Length": str(LIMIT+1)})[0], 413)
+    async def test_invalid_requests(self):
+        for data, mime, expected in [(b"x","text/html",415),(bytes(LIMIT+1),"audio/wav",413)]:
+            response = await self.client.post("/api/loopback", data=io.BytesIO(data), headers={"Content-Type":mime})
+            self.assertEqual(response.status, expected)
+        response = await self.client.get("/api/turn", headers={"Origin":"https://example.org"})
+        self.assertEqual(response.status, 403)

@@ -1,3 +1,4 @@
 PyYAML
 numpy
 httpx>=0.28,<0.29
+aiohttp>=3.12,<4

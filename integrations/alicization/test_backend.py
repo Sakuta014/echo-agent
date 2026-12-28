@@ -53,3 +53,18 @@ class BackendTest(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(2):
             await anext(events)
             self.assertEqual((await anext(events)).error, "ValueError")
+
+    async def test_chat_factory(self):
+        from unittest.mock import patch
+        cfg = {"backend": {"factory": "integrations.alicization.backend:create_backend",
+                           "kwargs": {"mode": "chat"}}}
+        backend, close = build_backend(cfg)
+        self.addAsyncCleanup(close)
+        session = await backend.create_session()
+        events = backend.events(session)
+        with patch("packages.echo_harness.chat.ChatReasoner.run", return_value="回答") as chat:
+            await backend.prompt(session, "问题")
+            async with asyncio.timeout(2):
+                await anext(events)
+                self.assertEqual((await anext(events)).summary, "回答")
+            chat.assert_awaited_once_with(session.id, "问题")
