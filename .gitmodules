@@ -1,0 +1,3 @@
+[submodule "vendor/Alicization"]
+	path = vendor/Alicization
+	url = https://github.com/kkcc-1/Alicization.git

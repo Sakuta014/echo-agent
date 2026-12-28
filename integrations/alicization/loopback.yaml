@@ -1,0 +1,7 @@
+# Merge this fragment into the upstream controller config for offline testing.
+controller:
+  harness:
+    enabled: true
+    backend:
+      enabled: true
+      factory: integrations.alicization.backend:create_backend
