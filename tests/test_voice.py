@@ -52,6 +52,8 @@ def doubles(log, release=None):
         body = await request.json()
         assert body["stream"]
         role = body["model"]
+        if len(body["messages"]) > 2:
+            log.append(("history", role, body["messages"][1:-1]))
         text = body["messages"][-1]["content"]
         if role == "talker":
             payload = json.loads(text)
@@ -124,6 +126,26 @@ class VoiceTest(AioHTTPTestCase):
             self.assertEqual(sum(packets), 9600)
             self.assertTrue(all(size % 2 == 0 for size in packets))
             self.assertEqual(self.log, [("asr",6400),("llm","你好"),("talker","简短问候。"),("tts","听到了。")])
+
+    async def test_call_history(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json({"mode": "voice", "history": [["我叫小林", "你好"], ["等等", ""]]})
+            await ws.send_bytes(bytes(6400))
+            await ws.send_str("stop")
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT:
+                    self.assertNotEqual(msg.json()["type"], "error")
+        expected = [{"role": "user", "content": "我叫小林"},
+                    {"role": "assistant", "content": "你好"},
+                    {"role": "user", "content": "等等"}]
+        self.assertIn(("history", "harness", expected), self.log)
+        self.assertIn(("history", "talker", expected), self.log)
+
+    async def test_invalid_history(self):
+        async with self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json({"mode": "voice", "history": [{"role": "system", "content": "bad"}]})
+            self.assertEqual((await ws.receive_json())["stage"], "input")
+        self.assertEqual(self.log, [])
 
     async def test_bypass(self):
         for mode in ("text", "preview"):

@@ -5,6 +5,21 @@ from packages.asr.registry import make_asr
 from packages.tts.registry import make_tts
 
 
+def call_history(items):
+    if not isinstance(items, list) or len(items) > 6:
+        raise ValueError("通话记录过长")
+    messages = []
+    for pair in items:
+        if (not isinstance(pair, list) or len(pair) != 2 or
+                not all(isinstance(text, str) and len(text) <= 2000 for text in pair)):
+            raise ValueError("通话记录格式错误")
+        question, reply = pair
+        messages.append({"role": "user", "content": question})
+        if reply:
+            messages.append({"role": "assistant", "content": reply})
+    return messages
+
+
 async def turn(ws, http, start, queue, flow):
     stage = "input"
 
@@ -19,6 +34,7 @@ async def turn(ws, http, start, queue, flow):
         mode = start.get("mode")
         if mode not in ("voice", "text", "preview"):
             raise ValueError("无效模式")
+        history = call_history(start.get("history", []))
         text = start.get("text", "").strip()
         if mode == "voice":
             stage = "asr"
@@ -34,7 +50,7 @@ async def turn(ws, http, start, queue, flow):
             stage = "tws"
             await emit("llm")
             async with asyncio.timeout(120):
-                await flow.run(http, text, emit, tts, ws.send_bytes)
+                await flow.run(http, text, emit, tts, ws.send_bytes, history)
         else:
             stage = "tts"
             if len(text) > 1000:

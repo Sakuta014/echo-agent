@@ -24,7 +24,7 @@ class CloudStreams:
 
     async def stream_think(self, ctx, **kwargs):
         await self.emit("tws", phase="harness.start")
-        async with aclosing(self.harness.formulate(ctx.messages[-1]["content"])) as stream:
+        async with aclosing(self.harness.formulate(ctx.messages[-1]["content"], ctx.messages[:-1])) as stream:
             async for delta in stream:
                 yield StreamPiece(reasoning=delta, reasoning_tokens=max(1, estimate_tokens(delta)))
         await self.emit("tws", phase="harness.done")
@@ -36,7 +36,7 @@ class CloudStreams:
         if kind not in ("think", "final"):
             raise RuntimeError("仅支持 Think-First")
         await self.emit("tws", phase="talker."+kind)
-        response = self.talker.speak(ctx.messages[-1]["content"], thought, spoken, kind == "final")
+        response = self.talker.speak(ctx.messages[-1]["content"], thought, spoken, kind == "final", ctx.messages[:-1])
         async with aclosing(response) as stream:
             async for text in stream:
                 yield StreamPiece(text=text, text_tokens=max(1, estimate_tokens(text)))

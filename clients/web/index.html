@@ -5,39 +5,64 @@
 <title>Echo · 语音测试台</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#f4f5f9;color:#162144;font:15px/1.65 system-ui,sans-serif}
-main{max-width:790px;margin:auto;padding:6vh 20px}header,footer,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:10px}
-header{font-size:20px;font-weight:700}svg{vertical-align:middle;margin-right:7px}
-a,small,footer{font-size:13px;color:#5a6785}h1{font-size:30px;letter-spacing:-1px;margin:32px 0 14px}
-section{background:white;border:1px solid #dfe3ef;border-radius:20px;padding:clamp(16px,4vw,30px);box-shadow:0 8px 25px #243a7510}
-nav{background:#edf0f7;padding:4px;gap:0;border-radius:13px}
-button,textarea{font:inherit;color:inherit;border:0;border-radius:10px}
-button{cursor:pointer;padding:10px 16px;background:#edf0f7;font-weight:600}
-nav button{flex:1;padding:8px 2px;color:#586583;font-size:14px}
-button[aria-pressed=true]{background:white;color:#3546be;box-shadow:0 2px 6px #29396e18}
-#go{background:#404fc7;color:white;flex:1}button:disabled{opacity:.55;cursor:default}
-textarea{width:100%;padding:14px;border:1px solid #dce1ef;resize:vertical;margin:22px 0 12px}
-output{display:block;margin:18px 0 0;color:#3748b2}
-#providers{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:20px}
-#providers div{border-top:2px solid #ccd2e0;padding-top:9px;overflow-wrap:anywhere}
-#providers .ready{border-color:#149574}
-p{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 17px}
-article{border-top:1px solid #e5e8f2;padding-top:18px;margin-top:18px}
-footer{margin:16px 4px;flex-wrap:wrap}#meta{margin-top:10px;display:block}
+body{margin:0;color:#1a2441;background:radial-gradient(ellipse at 20% 0%,#e6ebff,transparent 60%),#f5f7fc;font:15px/1.6 system-ui,sans-serif;min-height:100vh}
+main{max-width:960px;margin:auto;padding:4vh 20px}
+header,nav,.row,.bar{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{font-weight:750;font-size:23px;letter-spacing:-1px;margin-bottom:28px}
+svg{vertical-align:middle;margin-right:9px}
+a,small,footer,#clock{font-size:13px;color:#61708d;letter-spacing:0;font-weight:450}
+nav{padding:4px;background:#e5eaf5;border-radius:24px;gap:2px}
+button,textarea{font:inherit;color:inherit;border:0}
+button{cursor:pointer;background:#edf0f8;border-radius:26px;padding:12px 22px;font-weight:600}
+button:disabled{opacity:.48;cursor:default}
+nav button{font-size:14px;background:none;padding:7px 17px;color:#596580}
+button[aria-pressed=true]{background:white;color:#3845c9;box-shadow:0 2px 6px #192a5814}
+section{display:grid;grid-template-columns:1fr 1fr;border-radius:26px;background:white;box-shadow:0 16px 50px #2234700c;overflow:hidden;border:1px solid #dfe5f3}
+.panel{padding:26px;min-width:0}
+#stage{text-align:center;background:linear-gradient(165deg,#fff,#f2f5ff);display:flex;flex-direction:column;justify-content:space-between;gap:12px}
+#clock{font-variant-numeric:tabular-nums}
+canvas{width:min(100%,260px);height:auto;display:block;margin:auto}
+output{display:block;font-size:21px;font-weight:650;overflow-wrap:anywhere}
+#hint{display:block;margin:6px auto 14px}
+#go{background:#4654d9;color:white;min-width:154px}
+#go.live{background:#d53e55}
+.row{justify-content:center}
+textarea{width:100%;resize:vertical;border:1px solid #d5daef;border-radius:14px;padding:14px}
+h2{margin:0;font-size:17px}
+#log{overflow:auto;height:360px;margin-top:16px;scrollbar-width:thin}
+#log:empty:before{content:'对话开始后，这里会显示实时转写和回复。';display:block;font-size:14px;color:#75809a;margin-top:18px}
+p{white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0 15px;background:#f1f4f9;padding:11px 15px;border-radius:4px 16px 16px;max-width:94%;width:fit-content}
+.user{text-align:right}
+.user p{background:#e9edff;color:#303eae;margin-left:auto;border-radius:16px 4px 16px 16px;text-align:left}
+#debug{border-top:1px solid #e5e9f3;padding-top:12px;display:grid;gap:4px;overflow-wrap:anywhere}
+details,footer{margin:18px 7px}
+summary{cursor:pointer;color:#435170;font-size:14px}
+#providers{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:14px 0;overflow-wrap:anywhere}
+.ready small{color:#087259}
+@media(max-width:700px){
+main{padding:16px 12px}header{flex-wrap:wrap;margin-bottom:15px}nav{order:3;width:100%}nav button{flex:1;padding:7px 1px}
+section{display:block}.panel{padding:17px}canvas{width:150px}#stage{gap:5px}#log{height:210px}#go{min-width:130px}}
 </style>
 <main>
-<header><div><svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="10" fill="#404fc7"/><path d="M6 14v4m5-9v14m5-18v22m5-17v12m5-8v4" stroke="white" stroke-width="2.4" stroke-linecap="round"/></svg>Echo</div><a href="/loopback">本地音频回环 ↗</a></header>
-<h1>语音测试台</h1>
-<div id="providers"></div>
+<header><div><svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="10" fill="#4654d9"/><path d="M6 14v4m5-9v14m5-18v22m5-17v12m5-8v4" stroke="white" stroke-width="2.4" stroke-linecap="round"/></svg>Echo</div>
+<nav><button data-mode="voice">语音通话</button><button data-mode="text">文字对话</button><button data-mode="preview">语音试听</button></nav>
+<a href="/loopback">麦克风测试 ↗</a></header>
 <section>
-<nav><button data-mode="voice">语音对话</button><button data-mode="text">文字对话</button><button data-mode="preview">语音试听</button></nav>
-<textarea id="input" maxlength="1000" rows="3" aria-label="输入文本" placeholder="输入一段文字"></textarea>
-<div class="row"><button id="go">开始录音</button><button id="cancel" disabled>取消</button></div>
-<output id="state" aria-live="polite">正在加载配置…</output>
-<small id="trace" style="display:block;overflow-wrap:anywhere"></small><article><small>输入 / 实时转写</small><p id="heard">—</p><small>模型回复</small><p id="answer">—</p><small id="metrics"></small></article>
+<div id="stage" class="panel">
+<div class="bar"><small>Think-First</small><span id="clock">00:00</span></div>
+<div id="visual"><canvas width="540" height="540" aria-hidden="true"></canvas></div>
+<textarea hidden id="input" maxlength="1000" rows="7" aria-label="输入文本" placeholder="输入一段文字"></textarea>
+<div><output id="state">正在加载配置…</output><small id="hint"></small>
+<div class="row"><button id="mute" hidden>静音</button><button id="go" disabled>开始通话</button><button id="cancel" hidden>取消</button></div></div>
+</div>
+<div class="panel">
+<div class="bar"><h2>对话记录</h2><small id="round"></small></div>
+<div id="log" role="log"></div>
+<div id="debug"><small id="trace">等待对话</small><small id="metrics"></small></div>
+</div>
 </section>
-<footer><span>单轮对话 · 录音最长 60 秒</span><span>对话使用云端服务，试听仅调用 TTS</span></footer>
-<small id="meta"></small>
+<details><summary id="summary">服务配置</summary><div id="providers"></div><small id="meta"></small></details>
+<footer>语音识别、对话与合成使用云端服务。建议佩戴耳机，减少外放回声造成的误打断。</footer>
 </main>
 <script type="module" src="/app.js"></script>
 </html>

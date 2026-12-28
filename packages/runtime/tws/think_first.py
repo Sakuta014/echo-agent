@@ -6,13 +6,13 @@ from packages.runtime.playback import Playback
 
 
 class ThinkFirst(Playback):
-    async def run(self, http, question, emit, tts, send):
+    async def run(self, http, question, emit, tts, send, history=()):
         self.rate = tts.rate
         cfg = TwsConfig(enabled=True, think_mode="always", first_segment="think_first",
                         first_think_tokens=8, think_first_tokens=96, pace_tokens=20,
                         pace_max_tokens=96, max_pending_segments=1, max_segment_tokens=64)
         engine = TwsTurnEngine(CloudStreams(http, emit), cfg)
-        ctx = TurnContext(messages=[{"role":"user", "content":question}], lang="zh")
+        ctx = TurnContext(messages=[*history, {"role":"user", "content":question}], lang="zh")
         queue = asyncio.Queue(maxsize=2)
         cancelled = asyncio.Event()
         parts = []
