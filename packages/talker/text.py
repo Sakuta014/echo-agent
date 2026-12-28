@@ -1,6 +1,6 @@
 import json
 
-from packages.providers.registry import stream_chat
+from packages.llm.registry import stream_chat
 
 
 class Talker:

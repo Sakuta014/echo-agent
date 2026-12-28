@@ -1,7 +1,8 @@
 import asyncio
 import aiohttp
 
-from packages.providers.registry import make_asr, make_tts
+from packages.asr.registry import make_asr
+from packages.tts.registry import make_tts
 
 
 async def turn(ws, http, start, queue, flow):

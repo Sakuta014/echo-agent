@@ -13,5 +13,5 @@ def options(model):
 
 
 def stream(http, base, model, key, messages, limit):
-    from ..openai_compatible.llm import completion
+    from ..openai_compatible.client import completion
     return completion(http, base, model, key, messages, limit, **options(model))

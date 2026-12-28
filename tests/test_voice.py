@@ -9,11 +9,11 @@ from unittest.mock import patch
 from aiohttp import web, WSMsgType
 from aiohttp.test_utils import AioHTTPTestCase, TestServer
 
-from packages.providers.volc.llm import BASE as ARK_BASE, MODEL as ARK_MODEL
-from packages.providers.registry import chat_config, role_config
+from packages.llm.providers.volc.client import BASE as ARK_BASE, MODEL as ARK_MODEL
+from packages.llm.registry import chat_config, role_config
 from server.app import create_app
-from packages.providers.breeze import tts as breeze
-from packages.providers.volc import asr as volc
+from packages.tts.providers.breeze import client as breeze
+from packages.asr.providers.volc import client as volc
 
 
 def result(text, final):

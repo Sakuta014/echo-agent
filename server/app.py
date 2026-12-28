@@ -6,7 +6,9 @@ from pathlib import Path
 import aiohttp
 from aiohttp import web, WSMsgType
 
-from packages.providers.registry import audio_config, role_config
+from packages.asr.registry import selected_asr
+from packages.llm.registry import role_config
+from packages.tts.registry import selected_tts
 from packages.runtime.coordinator import turn
 from packages.runtime.tws.think_first import ThinkFirst
 
@@ -44,10 +46,17 @@ async def loopback(request):
 async def config(request):
     base, model, key = role_config("HARNESS")
     talker_base, talker, talker_key = role_config("TALKER")
-    info = audio_config()
-    info.update(model=model, talker=talker, strategy="think_first")
-    info["ready"]["llm"] = bool(base and model and key and talker_base and talker and talker_key)
-    return web.json_response(info)
+    asr_name, asr = selected_asr()
+    tts_name, tts = selected_tts()
+    return web.json_response({
+        "asr": asr_name, "tts": tts_name, "voice": tts.voice_id(),
+        "model": model, "talker": talker, "strategy": "think_first",
+        "ready": {
+            "asr": asr.configured(),
+            "tts": tts.configured(),
+            "llm": bool(base and model and key and talker_base and talker and talker_key),
+        },
+    })
 
 
 async def voice(request):

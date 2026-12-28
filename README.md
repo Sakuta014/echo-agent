@@ -36,11 +36,16 @@ python -m server
 
 ### 目录分工
 
-- `packages/providers/<供应商>/` 按能力添加 asr.py、tts.py、llm.py。volc 同时实现语音识别与方舟对话，breeze 提供合成，deepseek 提供对话。openai_compatible/llm.py 共享流式 HTTP 实现。base.py 定义音频协议，registry.py 按能力注册、选取实现和检查配置。
+- `packages/asr/providers/volc/` 实现火山引擎流式识别。
+- `packages/llm/providers/` 包含 `volc/`、`deepseek/` 和 `openai_compatible/`。前两者复用后者的流式 HTTP 实现。Harness 和 Talker 可分别选择供应商和模型。
+- `packages/tts/providers/breeze/` 实现 Breeze 流式合成。
+
 - `packages/harness/agent.py` 生成公开要点，`packages/talker/text.py` 负责口语表达。两路分别调用 LLM，只读取可见的 content。默认复用同一个模型部署。可分别设置 HARNESS_PROVIDER、TALKER_PROVIDER（volc、deepseek 或 openai_compatible），以及各自的 _MODEL、_BASE_URL 和 _API_KEY。自定义地址需显式提供模型与密钥。不同端点之间不会自动转发原密钥。
 - `packages/runtime/coordinator.py` 编排会话，`runtime/tws/think_first.py` 并发生成和合成，`runtime/playback.py` 维护播放反馈。`integrations/alicization/tws_backend.py` 将两个云端流适配到上游引擎。长回答可能触发多次 Talker 与 TTS 请求，分别计费。
 - `server/app.py` 负责 HTTP 和 WebSocket。/api/turn 的 tws 事件提供阶段信息，reply 返回累计文本，tts 提供采样率，二进制为 PCM。浏览器回传 {"type":"playback","samples":已播放的累计采样数}。
 - `python -m unittest discover -s tests -v` 运行离线测试。并行测试暂停 Harness，直到客户端收到首包 PCM，再检查续说前缀。真实接口测试见 HANDOFF.md。
+
+新增供应商时，在对应能力的 `providers/<供应商>/` 下实现 `client.py`，并在该能力的 `registry.py` 注册。ASR 和 TTS 的音频协议分别定义在各自的 `base.py`。
 
 ## Alicization 任务委派
 

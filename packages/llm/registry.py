@@ -1,36 +1,11 @@
-"""Resolve vendors separately for each capability and each dialogue role."""
 import os
 
-from .breeze import tts as breeze
-from .deepseek import llm as deepseek
-from .volc import asr as volc_asr, llm as volc
-from .openai_compatible import llm as compatible
+from packages._selection import select
+from .providers.deepseek import client as deepseek
+from .providers.openai_compatible import client as compatible
+from .providers.volc import client as volc
 
-ASR = {"volc": volc_asr}
-TTS = {"breeze": breeze}
 LLM = {"volc": volc, "deepseek": deepseek, "openai_compatible": compatible}
-
-
-def select(kind, registry, default):
-    name = os.getenv(f"{kind}_PROVIDER") or default
-    if name not in registry:
-        raise ValueError(f"未知 {kind} provider，可选值 {', '.join(registry)}")
-    return name, registry[name]
-
-
-def audio_config():
-    asr_name, asr = select("ASR", ASR, "volc")
-    tts_name, tts = select("TTS", TTS, "breeze")
-    return {"asr": asr_name, "tts": tts_name, "voice": tts.voice_id(),
-            "ready": {"asr": asr.configured(), "tts": tts.configured()}}
-
-
-def make_asr(http):
-    return select("ASR", ASR, "volc")[1].create(http)
-
-
-def make_tts(http):
-    return select("TTS", TTS, "breeze")[1].create(http)
 
 
 def _infer(url):
