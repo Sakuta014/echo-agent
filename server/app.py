@@ -7,7 +7,8 @@ from pathlib import Path
 import aiohttp
 from aiohttp import web, WSMsgType
 
-from packages.echo_harness.chat import ChatReasoner
+from packages.echo_harness.chat import ChatReasoner, chat_config
+from .providers import volc
 from .providers import ASR_PROVIDERS, TTS_PROVIDERS, select
 
 WEB = Path(__file__).resolve().parents[1] / "clients" / "web"
@@ -42,13 +43,13 @@ async def loopback(request):
 
 
 async def config(request):
+    _, model, key = chat_config()
     return web.json_response({
         "asr": os.getenv("ASR_PROVIDER", "volc"), "tts": os.getenv("TTS_PROVIDER", "breeze"),
-        "model": os.getenv("LLM_MODEL", "deepseek-flash"),
+        "model": model,
         "voice": os.getenv("BREEZE_VOICE_ID", "voc_t8fg3jzdg7yu"),
-        "ready": {"asr": bool(os.getenv("VOLC_API_KEY") or
-                              (os.getenv("VOLC_APP_ID") and os.getenv("VOLC_ACCESS_TOKEN"))),
-                  "llm": bool(os.getenv("LLM_API_KEY") or os.getenv("DEEPSEEK_API_KEY")),
+        "ready": {"asr": volc.configured(),
+                  "llm": bool(key),
                   "tts": bool(os.getenv("TTS"))}})
 
 

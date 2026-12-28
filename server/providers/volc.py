@@ -11,17 +11,25 @@ from aiohttp import WSMsgType
 URL = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
 
 
+def api_key():
+    return os.getenv("VOLC_API_KEY") or os.getenv("BYTE_PLUS")
+
+
+def configured():
+    return bool(api_key() or (os.getenv("VOLC_APP_ID") and os.getenv("VOLC_ACCESS_TOKEN")))
+
+
 def headers():
     request = str(uuid.uuid4())
     result = {"X-Api-Resource-Id": os.getenv("VOLC_RESOURCE_ID", "volc.seedasr.sauc.duration"),
               "X-Api-Connect-Id": request, "X-Api-Request-Id": request, "X-Api-Sequence": "-1"}
-    if key := os.getenv("VOLC_API_KEY"):
+    if key := api_key():
         result["X-Api-Key"] = key
     elif os.getenv("VOLC_APP_ID") and os.getenv("VOLC_ACCESS_TOKEN"):
         result.update({"X-Api-App-Key": os.environ["VOLC_APP_ID"],
                        "X-Api-Access-Key": os.environ["VOLC_ACCESS_TOKEN"]})
     else:
-        raise ValueError("缺少 VOLC_API_KEY 或旧版 APP ID 和 Access Token")
+        raise ValueError("缺少 VOLC_API_KEY、BYTE_PLUS 或旧版 APP ID 和 Access Token")
     return result
 
 

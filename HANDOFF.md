@@ -1,0 +1,29 @@
+# 三段式语音 MVP 交接
+
+已通过真实方舟单测和两轮全云端 WebSocket 语音测试。当前范围是单轮、手动结束录音，TWS 和 Realtime 暂缓。
+
+## 在云环境复测
+
+使用 Python 3.12，安装 requirements.txt 并确保 ffmpeg 在 PATH 中。三项凭据由环境注入，无需写入仓库。先确认没有遗留的本地 Qwen 地址、模型或通用密钥覆盖云端配置。
+
+| 阶段 | 当前变量 | 已验证配置 |
+| --- | --- | --- |
+| 字节流式 ASR 2.0 | BYTE_PLUS | bigmodel_async，volc.seedasr.sauc.duration，16 kHz 单声道 PCM16LE |
+| 火山方舟 | byte_llm（小写） | https://ark.cn-beijing.volces.com/api/v3，doubao-seed-2-2-turbo-261215 |
+| Breeze TTS 2 | TTS | breeze-tts-2，24 kHz 单声道 PCM16LE |
+
+ASR 优先读取 VOLC_API_KEY，再读取 BYTE_PLUS，最后尝试旧版 APP ID 和 Access Token。LLM_API_KEY 优先于 byte_llm。只有默认方舟地址会使用 byte_llm。切换供应商前请核对通用密钥与地址是否匹配。/api/config 只反映配置是否存在，无法验证鉴权与额度。
+
+```sh
+python -m unittest discover -s tests -v
+export WSS_PROXY="$HTTPS_PROXY"
+python -m scripts.smoke_voice
+```
+
+第一条命令离线运行，10 项通过。最后一条会实际调用两次 Breeze、一次 ASR、一次方舟，可能计费。脚本在本机临时端口启动应用，先通过 preview 合成固定问题，再用 ffmpeg 重采样，每 200 ms 通过 /api/turn 的 voice 模式发送一包，最后发送 stop。脚本检查事件顺序、采样率和非空 PCM，语义需对照输出确认。音频只保留在内存中。
+
+## 实测结果与边界
+
+方舟直接调用返回“方舟测试成功”。第二轮整链最终转写为“请问中国的首都是哪里？”，回答为“中国的首都是北京。”。两轮从发送 stop 到测试客户端收到首包分别为 4.25 秒、3.73 秒，回答音频分别为 2.48 秒、2.40 秒。两次均收到 done。耗时仅为当次观测。
+
+尚未用真实麦克风和扬声器验收。下一步在本机启动 python -m server，用 Chrome 打开 http://127.0.0.1:8000 ，检查录音授权、中间转写、结束发送、连续播放与取消。云端若卡在 ASR，先确认启动服务的进程已继承 WSS_PROXY，再检查资源 ID。方舟鉴权失败时检查独立的方舟密钥，不要复用 BYTE_PLUS 或打印凭据。

@@ -2,6 +2,8 @@
 
 单轮中文语音助手。浏览器通过 WebSocket 连接 Python 服务。录音时展示中间转写，手动结束后用最终文本调用一次 LLM，完整回答交给 Breeze 流式合成并边收边播。没有自动判停、长期记忆、工具循环或 TWS。
 
+云端实测记录与复测步骤见 [HANDOFF.md](HANDOFF.md)。
+
 ## 快速开始
 
 在仓库根目录使用 Python 3.12。常规 Web 测试不需要 GPU 或 Alicization 子模块。
@@ -13,17 +15,18 @@ python -m pip install -r requirements.txt
 python -m server
 ```
 
-打开 http://127.0.0.1:8000 ，使用新版 Chrome。服务从启动进程的环境读取密钥，调整后重启。变量清单见 [.env.example](.env.example)。不会自动加载 .env。如需文件配置，在本地创建自己信任的 .env，填写实际值，运行 `set -a; . ./.env; set +a` 后再启动。不要用空值覆盖已有的 TTS。
+打开 http://127.0.0.1:8000 ，使用新版 Chrome。服务从启动进程的环境读取密钥，调整后重启。变量清单见 [.env.example](.env.example)。不会自动加载 .env。如需文件配置，在本地创建自己信任的 .env，填写实际值，运行 `set -a; . ./.env; set +a` 后再启动。不要用空值覆盖已有密钥。云环境使用 HTTPS 代理时，在启动前执行 `export WSS_PROXY="$HTTPS_PROXY"`。
 
 | 测试 | 操作 | 所需变量 |
 | --- | --- | --- |
 | 本地回环 | 访问 /loopback，录制后试听原声 | 无 |
 | 语音试听 | 输入文字，直接播放 Breeze 语音 | TTS |
-| 文字对话 | 输入问题，显示并朗读模型回答 | TTS、LLM_API_KEY |
-| 语音对话 | 开始录音，授权麦克风，结束并发送 | 以上两项、VOLC_API_KEY |
+| 文字对话 | 输入问题，显示并朗读模型回答 | TTS、byte_llm（或 LLM_API_KEY） |
+| 语音对话 | 开始录音，授权麦克风，结束并发送 | 以上两项、BYTE_PLUS（或 VOLC_API_KEY） |
 
 - [字节双向流式 ASR](https://www.volcengine.com/docs/6561/1354869) 使用 bigmodel_async。默认 VOLC_RESOURCE_ID 为 volc.seedasr.sauc.duration（2.0 小时版），请按实际开通的资源调整。旧控制台改设 VOLC_APP_ID 和 VOLC_ACCESS_TOKEN。音频按 16 kHz 单声道 PCM16LE 上传，每包约 200 ms，录音上限 60 秒。
-- LLM_BASE_URL 默认 https://api.deepseek.com，LLM_MODEL 默认 deepseek-flash。也可使用 DEEPSEEK_API_KEY。其他兼容服务需同时修改地址、模型和对应密钥，地址填到 /chat/completions 前一级。
+- 方舟默认使用 `LLM_BASE_URL=https://ark.cn-beijing.volces.com/api/v3` 和 `LLM_MODEL=doubao-seed-2-2-turbo-261215`。方舟专用变量为小写 `byte_llm`。ASR 的 `BYTE_PLUS` 无法用于方舟。
+- **升级注意**：通用 `LLM_API_KEY` 优先，发送到当前配置的地址。旧版用它访问 DeepSeek 的用户请先显式设置 `LLM_BASE_URL=https://api.deepseek.com` 和 `LLM_MODEL=deepseek-flash`。仅设置 `DEEPSEEK_API_KEY` 仍自动使用 DeepSeek。切换本地 Qwen 等兼容服务时请同时指定地址、模型和对应的通用密钥，地址填到 /chat/completions 前一级。
 - [Breeze TTS 2](https://docs.breezeblue.ai/guides/text-to-speech) 使用环境变量 TTS。默认中文音色浅夏余音，可通过 BREEZE_VOICE_ID 修改。每次最多合成 1000 字，输出为 24 kHz 单声道 PCM16LE。
 - 语音对话把录音发到字节、转写发到所选模型、回答发到 Breeze。服务不写入音频或文本文件。取消会关闭本次连接并停止播放，已提交的请求仍可能计费。仅供本地调试，勿暴露到公网。
 - 首包计时从点击结束或发送到浏览器收到第一段合成音频。语音试听只包含 TTS 链路。

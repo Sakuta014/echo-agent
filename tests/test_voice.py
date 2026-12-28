@@ -9,6 +9,7 @@ from unittest.mock import patch
 from aiohttp import web, WSMsgType
 from aiohttp.test_utils import AioHTTPTestCase, TestServer
 
+from packages.echo_harness.chat import ARK_BASE, ARK_MODEL, chat_config
 from server.app import create_app
 from server.providers import breeze, volc
 
@@ -76,7 +77,7 @@ class VoiceTest(AioHTTPTestCase):
             "VOLC_API_KEY":"fake-asr", "TTS":"fake-tts", "LLM_API_KEY":"fake-llm",
             "LLM_BASE_URL":str(remote.make_url("/")), "ASR_PROVIDER":"volc", "TTS_PROVIDER":"breeze",
             "NO_PROXY":"127.0.0.1,localhost",
-        }))
+        }, clear=True))
         return create_app()
 
     async def test_voice(self):
@@ -115,6 +116,31 @@ class VoiceTest(AioHTTPTestCase):
             self.assertEqual((error["type"], error["stage"]), ("error", "asr"))
         info = await (await self.client.get("/api/config")).text()
         self.assertNotIn("fake-", info)
+
+    async def test_cloud_credentials(self):
+        with patch.dict(os.environ, {"BYTE_PLUS": "fake-asr", "byte_llm": "fake-ark",
+                                    "TTS": "fake-tts"}, clear=True):
+            self.assertEqual(chat_config(), (ARK_BASE, ARK_MODEL, "fake-ark"))
+            self.assertEqual(volc.headers()["X-Api-Key"], "fake-asr")
+            self.assertEqual(volc.headers()["X-Api-Resource-Id"], "volc.seedasr.sauc.duration")
+            info = await (await self.client.get("/api/config")).json()
+            self.assertEqual(info["model"], ARK_MODEL)
+            self.assertEqual(info["ready"], {"asr": True, "llm": True, "tts": True})
+            self.assertNotIn("fake-", str(info))
+            del os.environ["byte_llm"]
+            self.assertFalse(chat_config()[2])
+            self.assertFalse((await (await self.client.get("/api/config")).json())["ready"]["llm"])
+
+    async def test_endpoint_isolation(self):
+        os.environ.update(byte_llm="fake-ark", BYTE_PLUS="other-asr", LLM_MODEL="qwen")
+        self.assertEqual(volc.headers()["X-Api-Key"], "fake-asr")
+        self.assertEqual(chat_config()[1:], ("qwen", "fake-llm"))
+        del os.environ["LLM_API_KEY"]
+        self.assertFalse(chat_config()[2])
+        os.environ["DEEPSEEK_API_KEY"] = "fake-deepseek"
+        self.assertFalse(chat_config()[2])
+        del os.environ["LLM_BASE_URL"], os.environ["LLM_MODEL"], os.environ["byte_llm"]
+        self.assertEqual(chat_config(), ("https://api.deepseek.com", "deepseek-flash", "fake-deepseek"))
 
     async def test_cancel(self):
         async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
