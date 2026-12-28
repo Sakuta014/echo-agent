@@ -209,8 +209,11 @@ function play(s,t,data) {
 function send(t,data) {
   if (t.ws.readyState===0) t.pending.push(data)
   else if (t.ws.readyState===1) {
-    if (data instanceof ArrayBuffer) t.firstInput ??= performance.now()
     t.ws.send(data)
+    if (data instanceof ArrayBuffer) {
+      t.firstInput ??= performance.now()
+      t.sentPackets++
+    }
   }
 }
 function begin(s,text='') {
@@ -219,7 +222,7 @@ function begin(s,text='') {
   const ws=s.socket?.readyState===WebSocket.OPEN ? s.socket :
     (s.socket=new WebSocket(new URL(path,location.href.replace(/^http/,'ws'))))
   const t = s.turn = {ws,user:bubble('user'),sources:new Set(),played:0,start:performance.now(),
-    pending:[],packet:[],frames:0,quiet:0,recording:mode==='voice',answer:''}
+    pending:[],packet:[],frames:0,sentPackets:0,quiet:0,recording:mode==='voice',answer:''}
   show(t.user,text || '…')
   $('round').textContent='第 '+(++s.round)+' 轮'
   startRow(t,s.round)
@@ -262,7 +265,12 @@ function begin(s,text='') {
       case 'tts': t.synthesis ??= performance.now(); t.rate=e.rate; status('正在合成语音'); break
       case 'done': t.done=true; complete(s,t); break
       case 'error':
-        if (mode==='voice' && e.stage==='asr' && e.message.startsWith('未识别到语音')) {
+        if (mode==='voice' && e.stage==='asr' && e.message.includes('45000081')) {
+          $('metrics').textContent='浏览器发送 '+t.sentPackets+' 包 · '+e.message
+          show(t.user,'识别等包超时，请再说一次')
+          endTurn(s)
+          listening(s)
+        } else if (mode==='voice' && e.stage==='asr' && e.message.startsWith('未识别到语音')) {
           show(t.user,'没听清，请再说一次')
           endTurn(s)
           listening(s)
@@ -297,7 +305,7 @@ function append(t,frame) {
 }
 function loadVad(s) {
   return new Promise((resolve,reject)=>{
-    const worker=s.detector=new Worker('/speech.js',{type:'module'})
+    const worker=s.detector=new Worker('/speech.js?v=512',{type:'module'})
     const fail=()=>{
       clearTimeout(s.loadTimer)
       reject(new Error('Silero VAD 加载失败'))
@@ -311,7 +319,10 @@ function loadVad(s) {
         return resolve()
       }
       if (data.error || !Number.isFinite(data.probability)) return fail()
-      if (data.epoch===s.epoch) capture(s,data.frame,data.probability)
+      if (data.epoch===s.epoch) {
+        s.lastVad=performance.now()
+        capture(s,data.frame,data.probability)
+      }
     }
   })
 }
@@ -340,10 +351,11 @@ function capture(s,frame,probability) {
   s.pre.push(frame)
   if (s.pre.length>13) s.pre.shift()
   const playing=Boolean(t?.next)
-  s.speechFrames=probability>=(playing?.8:.6) ? s.speechFrames+1 : 0
+  s.speechFrames=probability >= (playing ? .8 : .6) ? s.speechFrames+1 : 0
   if (s.speechFrames<(playing?7:4)) return
   const next=begin(s)
   for (const part of s.pre) append(next,part)
+  if (!next.sentPackets && !next.pending.length) flush(next)
   s.pre=[]
   s.speechFrames=0
 }
@@ -380,15 +392,19 @@ async function start() {
     s.output.connect(s.ctx.destination)
     s.mic=new AudioContext({sampleRate:16000})
     status('正在加载 Silero VAD')
-    await Promise.all([s.mic.resume(),s.mic.audioWorklet.addModule('/mic.js'),loadVad(s)])
+    await Promise.all([s.mic.resume(),s.mic.audioWorklet.addModule('/mic.js?v=512'),loadVad(s)])
     if (active!==s) return
     status('正在打开麦克风')
     s.stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}})
     if (active!==s) return s.stream.getTracks().forEach(track=>track.stop())
     s.stream.getAudioTracks()[0].onended=()=>finish(s,'麦克风已断开')
     s.node=new AudioWorkletNode(s.mic,'capture')
+    s.node.onprocessorerror=()=>finish(s,'麦克风采集异常，请重新开始通话')
     s.node.port.onmessage=({data})=>{
-      if (active===s && !s.muted) s.detector.postMessage({frame:data,epoch:s.epoch},[data.buffer])
+      if (active!==s || s.muted) return
+      if (data.length!==512) return finish(s,'采集帧长度不匹配，请刷新页面')
+      s.lastMic=performance.now()
+      s.detector.postMessage({frame:data,epoch:s.epoch},[data.buffer])
     }
     s.mic.createMediaStreamSource(s.stream).connect(s.node).connect(s.mic.destination)
     $('mute').hidden=false
@@ -397,6 +413,15 @@ async function start() {
     s.timer=setInterval(()=>{
       const seconds=Math.floor((performance.now()-connected)/1000)
       const t=s.turn
+      if (t?.recording) {
+        const now=performance.now()
+        $('metrics').textContent='已发送 '+t.sentPackets+' 包 · 待传 '+t.ws.bufferedAmount+' 字节'
+        if (now-s.lastMic>3500 || now-s.lastVad>3500) {
+          const source=now-s.lastMic>3500?'麦克风采集':'VAD 处理'
+          commit(t)
+          status(source+'中断，正在转写已录片段')
+        }
+      }
       if (t && !t.recording && !t.next)
         $('metrics').textContent='已等待 '+((performance.now()-t.start)/1000).toFixed(1)+' 秒'
       $('clock').textContent=[Math.floor(seconds/60),seconds%60].map(n=>String(n).padStart(2,'0')).join(':')

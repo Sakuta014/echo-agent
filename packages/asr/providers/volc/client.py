@@ -72,18 +72,31 @@ class VolcASR:
                   "request": {"model_name": "bigmodel", "enable_itn": True, "enable_punc": True}}
         async with self.http.ws_connect(URL, headers=headers(), compress=0) as ws:
             await ws.send_bytes(frame(json.dumps(config).encode(), config=True))
+            packets = 0
+            ended = False
 
             async def send():
+                nonlocal packets, ended
                 async for pcm in chunks:
                     await ws.send_bytes(frame(pcm))
+                    packets += 1
                 await ws.send_bytes(frame(b"", last=True))
+                ended = True
 
             async def receive():
                 transcript = ""
                 async for msg in ws:
                     if msg.type != WSMsgType.BINARY:
                         raise RuntimeError("ASR 连接异常")
-                    text, done = parse(msg.data)
+                    try:
+                        text, done = parse(msg.data)
+                    except RuntimeError as exc:
+                        if "45000081" not in str(exc):
+                            raise
+                        tail = "已发" if ended else "未发"
+                        raise RuntimeError(
+                            f"45000081 等包超时 · 后端发出 {packets} 包 · 结束帧{tail}"
+                        ) from exc
                     if text and text != transcript:
                         transcript = text
                         await partial(text)
