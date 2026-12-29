@@ -1,6 +1,6 @@
 # Echo Agent
 
-点击一次「开始通话」，授权麦克风后即可连续对话。停顿后，Harness 流式生成回答要点，Alicization 的 TwsTurnEngine 按 Think-First 策略调度独立的 Talker 请求，Breeze 在同一轮内持续接收文本并流式返回音频。浏览器通过 WebSocket 回传已播样本数。短回答也经过 Talker。长回答可在 Harness 完成前开口，具体取决于两路模型速度。当前未接入 VoxTurn、Realtime 或工具循环。
+点击一次「开始通话」，授权麦克风后即可连续对话。停顿后，Harness 流式生成回答要点，Alicization 的 TwsTurnEngine 按 Think-First 策略调度独立的 Talker 请求，Breeze 在同一轮内持续接收文本并流式返回音频。浏览器通过 WebSocket 回传已播样本数。短回答也经过 Talker。长回答可在 Harness 完成前开口，具体取决于两路模型速度。当前支持只读时间查询，未接入 VoxTurn 或 Realtime。
 
 云端实测记录与复测步骤见 [HANDOFF.md](HANDOFF.md)。
 
@@ -15,6 +15,16 @@
 Breeze 在识别时提前连接，跨轮复用，每条回复使用独立的 turn_id。播放中打断使用 cancel/cancelled 消息隔离旧回复，保留通话和 ASR 连接。挂断时释放连接。仅带 persistent=1 的客户端沿用每轮独立识别。未带 persistent 参数的客户端保持单轮协议。方舟两路请求使用 HTTPS + SSE，读完响应并复用连接池。浏览器向两路模型传递最近最多 6 轮记录（序列化后最多 12000 字节），中断的回复整段不带入。页面最多显示 60 条消息，挂断后可回看，开始新通话时清空。文字对话和语音试听仍按单次请求运行。
 
 本地验证可先说「我叫小林」，等回复后问「我叫什么」，再在朗读时插话。观察对话记录、调度阶段和首包耗时。
+
+## Agent Loop
+
+在「文字对话」或「语音通话」中问「请查一下现在北京几点」。支持 OpenAI 风格流式 function calling 的模型可以选择调用 `current_time`。在网页轨迹中查找「调用 current_time · 完成 current_time」，确认模型实际使用了工具。时间来自服务器系统时钟，按指定 IANA 时区转换。模型不支持工具或需要对比延迟时，在环境中设置 `HARNESS_CLOCK=0` 并重建容器。工具调用会增加模型请求和费用。
+
+- `packages/harness/agent.py` 参考 [Pi Agent Loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts) 用 Python 实现。调用方注入流式模型与工具。一次 run 使用独立消息列表，逐步执行模型请求、工具回填和后续请求，最多 6 步、12 次工具调用。最后一步不再执行新工具。跨轮仍沿用浏览器历史。
+- `packages/harness/tools.py` 只执行显式注册的工具，按顺序校验参数、执行并返回结果。每次限时 10 秒。具体工具位于 `packages/tools/`。Android 操作只在测试中模拟，目前未接入设备。
+- `packages/llm/agent_model.py` 转换消息协议。OpenAI 兼容适配器按 index 拼接工具参数，收到完整的 tool_calls 结束标识后才交给循环。普通文本保持流式传递，无需额外的模型路由请求。
+- `integrations/alicization/tws_backend.py` 将文本增量交给 Think-First。工具事件只向网页发送名称、阶段与步数，原始工具结果回填给 Harness 模型。Talker 无工具执行权限。模型可以转述结果，工具调用前输出的普通文本也会实时进入要点流。
+- 运行 `python -m unittest discover -s tests` 可离线验证多步调用、参数错误、取消、截断处理和语音链路。
 
 ## 快速开始
 
@@ -68,7 +78,7 @@ python -m server
 - `packages/tts/providers/breeze/` 通过 `stream_input` 并行发送文本和接收 PCM。一条回复只发一次 turn.start，随后多次 text.append，生成完成后发一次 turn.end，收完 turn.done 再复用连接。试听仍可用 stream(text)。
 - Talker 的最终回复通过 Alicization SpokenPipeline 过滤后增量发送，不等句末标点，由 Breeze 决定出声时机。思考期间的临时表达只发送引擎已确认的片段，避免读出撤回内容。网页 reply 事件仍携带累计全文。
 
-- `packages/harness/agent.py` 生成公开要点，`packages/talker/text.py` 负责口语表达。两路分别调用 LLM，只读取可见的 content。方舟默认由 Harness 使用 Seed 2.2 Turbo，Talker 使用 Seed 2.1 Lite（`doubao-seed-2-1-lite-260915`）。在方舟地址下，LLM_MODEL 不覆盖 Talker，需用 TALKER_MODEL 指定。可分别设置 HARNESS_PROVIDER、TALKER_PROVIDER（volc、deepseek 或 openai_compatible），以及各自的 _MODEL、_BASE_URL 和 _API_KEY。自定义地址需显式提供模型与密钥。不同端点之间不会自动转发原密钥。
+- `packages/harness/agent.py` 生成公开要点，`packages/talker/text.py` 负责口语表达。Harness 接收文本与结构化工具调用，Talker 仅接收文本输出。方舟默认由 Harness 使用 Seed 2.2 Turbo，Talker 使用 Seed 2.1 Lite（`doubao-seed-2-1-lite-260915`）。在方舟地址下，LLM_MODEL 不覆盖 Talker，需用 TALKER_MODEL 指定。可分别设置 HARNESS_PROVIDER、TALKER_PROVIDER（volc、deepseek 或 openai_compatible），以及各自的 _MODEL、_BASE_URL 和 _API_KEY。自定义地址需显式提供模型与密钥。不同端点之间不会自动转发原密钥。
 - `packages/runtime/coordinator.py` 编排会话，`runtime/tws/think_first.py` 并发生成和合成，`runtime/playback.py` 维护播放反馈。`integrations/alicization/tws_backend.py` 将两个云端流适配到上游引擎。长回答可能触发多次 Talker 与 TTS 请求，分别计费。
 - `server/app.py` 负责 HTTP 和 WebSocket。/api/turn 的 tws 事件提供阶段信息，reply 返回累计文本，tts 提供采样率，二进制为 PCM。浏览器回传 {"type":"playback","samples":已播放的累计采样数}。
 - `python -m unittest discover -s tests -v` 运行离线测试。并行测试暂停 Harness，直到客户端收到首包 PCM，再检查续说前缀。真实接口测试见 HANDOFF.md。

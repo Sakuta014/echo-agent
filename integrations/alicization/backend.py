@@ -108,13 +108,14 @@ class ChatBackend(EchoBackend):
 
     async def run(self, session_id, instruction):
         import aiohttp
-        from packages.harness.agent import ChatReasoner
+        from packages.harness.agent import Agent, ChatReasoner
+        from packages.llm.agent_model import agent_model
 
         if self.http is None:
             self.http = aiohttp.ClientSession(
                 trust_env=True, timeout=aiohttp.ClientTimeout(total=60, connect=10)
             )
-        return await ChatReasoner(self.http).run(session_id, instruction)
+        return await ChatReasoner(Agent(agent_model(self.http))).run(session_id, instruction)
 
     async def close(self):
         await super().close()

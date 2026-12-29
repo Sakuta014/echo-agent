@@ -1,10 +1,13 @@
 """Alicization schedules F/A; Echo supplies independent cloud streams and playback feedback."""
+import os
 import sys
 from time import monotonic
 from contextlib import aclosing
 from pathlib import Path
 
-from packages.harness.agent import StreamingHarness
+from packages.harness.agent import Agent
+from packages.llm.agent_model import agent_model
+from packages.tools.clock import CLOCK
 from packages.talker.text import Talker
 
 SOURCE = Path(__file__).resolve().parents[2] / "vendor/Alicization/src"
@@ -18,11 +21,19 @@ from alicization.brain.tws.pace import estimate_tokens
 from alicization.brain.tws.spoken import SpokenPipeline
 
 
+NOTES = ("生成可公开的中文回答要点。首句直接给出准确结论，每个要点用完整短句，以句号结束。"
+         "避免标题、铺垫、推理过程和自我分析。简单问题一句即可，复杂问题最多六点。")
+
+
 class CloudStreams:
     def __init__(self, http, emit, publish):
         self.publish = publish
         self.final_started = False
-        self.harness = StreamingHarness(http)
+        tools = (CLOCK,) if os.getenv("HARNESS_CLOCK", "1") == "1" else ()
+        self.harness = Agent(agent_model(http), tools)
+        self.prompt = NOTES
+        if tools:
+            self.prompt += "查询当前日期或时间时先调用 current_time，等待结果后再输出要点。调用工具时不要输出文字。"
         self.talker = Talker(http)
         self.emit = emit
         self.reported = set()
@@ -35,8 +46,14 @@ class CloudStreams:
     async def stream_think(self, ctx, **kwargs):
         await self.emit("tws", phase="harness.start")
         started = monotonic()
-        async with aclosing(self.harness.formulate(ctx.messages[-1]["content"], ctx.messages[:-1])) as stream:
-            async for delta in stream:
+        run = self.harness.run(ctx.messages[-1]["content"], ctx.messages[:-1], system=self.prompt)
+        async with aclosing(run) as stream:
+            async for event in stream:
+                if event.kind.startswith("tool."):
+                    await self.emit("tool", phase=event.kind, name=event.call.name, step=event.step)
+                if event.kind != "text.delta":
+                    continue
+                delta = event.text
                 await self.first_text("harness", started, delta)
                 yield StreamPiece(reasoning=delta, reasoning_tokens=max(1, estimate_tokens(delta)))
         await self.emit("tws", phase="harness.done")
