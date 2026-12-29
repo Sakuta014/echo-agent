@@ -11,6 +11,10 @@ class SynthesisError(Exception):
 
 
 class ThinkFirst(Playback):
+    def __init__(self, device_tools=()):
+        super().__init__()
+        self.device_tools = device_tools
+
     async def run(self, http, question, emit, tts, send, history=()):
         self.rate = tts.rate
         cfg = TwsConfig(enabled=True, think_mode="always", first_segment="think_first",
@@ -28,7 +32,7 @@ class ThinkFirst(Playback):
             await emit("reply", text="".join(parts))
             await queue.put(text)
 
-        streams = CloudStreams(http, emit, publish)
+        streams = CloudStreams(http, emit, publish, self.device_tools)
         engine = TwsTurnEngine(streams, cfg)
 
         async def clause(text, index, tokens, final):

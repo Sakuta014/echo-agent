@@ -60,11 +60,27 @@ summary{cursor:pointer;color:#435170;font-size:14px}
 @media(max-width:700px){
 main{padding:16px 12px}header{flex-wrap:wrap;margin-bottom:15px}nav{order:3;width:100%}nav button{flex:1;padding:7px 1px}
 section{display:block}.panel{padding:17px}#visual>canvas{width:145px}#stage{gap:5px}#log{height:210px}#go{min-width:130px}}
+#deviceInfo{margin:10px 0;display:block}
+#notes{margin:8px 0;padding:12px;resize:vertical}
+#devicePanel{padding:12px 16px;background:#fff;border:1px solid #dfe5f3;border-radius:14px}
+#devicePanel button,#compact{padding:6px 12px;font-size:13px}
+#shortcuts{text-align:center;margin:10px auto;color:#526080;font-size:12px}
+body.desktop main{padding:14px 16px}
+body.desktop header{margin-bottom:14px}
+body.compact main{max-width:480px}
+body.compact header nav,body.compact header a,body.compact footer,body.compact #summary,
+body.compact #timing,body.compact #devicePanel,body.compact h2,body.compact #log,
+body.compact #round,body.compact #services{display:none}
+body.compact section{display:block}
+body.compact .panel{padding:14px}
+body.compact #debug{margin:0;padding:0;border:0}
+body.compact #visual>canvas{width:144px}
+body.compact #stage{gap:4px}
 </style>
 <main>
 <header><div><svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="10" fill="#4654d9"/><path d="M6 14v4m5-9v14m5-18v22m5-17v12m5-8v4" stroke="white" stroke-width="2.4" stroke-linecap="round"/></svg>Echo</div>
 <nav><button data-mode="voice">语音通话</button><button data-mode="text">文字对话</button><button data-mode="preview">语音试听</button></nav>
-<a href="/loopback">麦克风测试 ↗</a></header>
+<button hidden id="compact">精简视图</button><a href="/loopback">麦克风测试 ↗</a></header>
 <section>
 <div id="stage" class="panel">
 <div class="bar"><small>Think-First</small><small id="vad">Silero VAD · 待机</small><span id="clock">00:00</span></div>
@@ -84,17 +100,25 @@ section{display:block}.panel{padding:17px}#visual>canvas{width:145px}#stage{gap:
 <summary>延迟调试 <small>每轮首次响应 · ms</small></summary>
 <div class="scroll">
 <table aria-label="每轮延迟（毫秒）">
-<thead><tr><th>轮次</th><th>ASR<br>首字</th><th>LLM<br>要点首字</th><th>LLM<br>回复首字</th><th>TTS<br>首包</th><th>提交至<br>首包</th></tr></thead>
+<thead><tr><th>轮次</th><th>ASR<br>首字</th><th>LLM<br>要点首字</th><th>工具<br>累计</th><th>LLM<br>回复首字</th><th>TTS<br>首包</th><th>提交至<br>首包</th></tr></thead>
 <tbody id="rounds"></tbody>
 </table>
 </div>
 <details><summary>计时说明</summary>
-ASR 从浏览器发送首包录音到首次非空转写。两列 LLM 分别从服务端调用 Harness、Talker 到各自首个非空文本。TTS 从浏览器收到合成开始事件到收到首包音频。最后一列从提交录音或文字到收到首包音频。各阶段可能重叠，请勿相加。— 表示没有数据，* 表示中断。
+ASR 从浏览器发送首包录音到首次非空转写。两列 LLM 分别从服务端调用 Harness、Talker 到各自首个非空文本。工具累计为本轮工具执行等待时间之和，设备端含通信往返。调用工具时，要点首字可能已包含工具等待和多次模型请求。TTS 从浏览器收到合成开始事件到收到首包音频。最后一列从提交录音或文字到收到首包音频。各阶段可能重叠，请勿相加。— 表示没有数据，* 表示中断。
 </details>
 </details>
 </div>
 </section>
-<details><summary id="summary">服务配置</summary><div id="providers"></div><small id="meta"></small></details>
+<div hidden id="shortcuts">Alt + Enter 接通或挂断　·　Alt + M 静音　·　Esc 打断</div>
+<details id="devicePanel"><summary>工具与本机记忆</summary>
+<small id="deviceInfo"></small>
+<label for="notes">个人记忆 · 每行一条</label>
+<textarea id="notes" rows="4" maxlength="30000" placeholder="例如：我平时喝燕麦拿铁，不加糖。"></textarea>
+<div class="bar"><small id="noteState" role="status"></small><button id="saveNotes">保存到本机</button></div>
+<small>保存在此客户端的本地存储中，未加密。保存后允许模型按关键词检索，命中的片段会传给服务端和云端模型。联网查询会发送关键词或城市给外部服务，请勿保存敏感内容。清空后保存即可删除。</small>
+</details>
+<details id="services"><summary id="summary">服务配置</summary><div id="providers"></div><small id="meta"></small></details>
 <footer>语音识别、对话与合成使用云端服务。建议佩戴耳机，减少外放回声造成的误打断。</footer>
 </main>
 <script type="module" src="/app.js"></script>
