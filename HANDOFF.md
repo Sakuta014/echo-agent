@@ -2,6 +2,12 @@
 
 当前采用 Think-First 双流。先运行 git submodule update --init vendor/Alicization。方舟 Harness 使用 Seed 2.2 Turbo，Talker 默认使用 Seed 2.1 Lite（可由 TALKER_MODEL 覆盖）。两次云端复测均通过，合成输入“请问中国的首都是哪里？”，均回答“中国的首都是北京。”。从发送 stop 到收到首包 PCM 分别为 4.84 秒和 2.57 秒，均包含 ASR 收尾、两路模型和 Breeze。短问题均在 harness.done 后进入 talker.final。
 
+## Breeze 双向输入
+
+同一条回复只使用一个合成轮次，最终回复按可朗读文本增量追加。思考期间仍需等待引擎确认。取消会关闭未完成的合成连接。ASR 仍每轮新建连接。
+
+真实接口单测中，首包 PCM 在 turn.started 后 0.71 秒到达，turn.end 在 2.53 秒发出。通过持久连接连续发送两个文字问题，长答共 64 次文本更新，第 32 次更新后已收到音频（3.672 秒），最后一次文本更新在 3.905 秒。短答首包约 3.13 秒，晚于最后一次更新。两轮均收到 done。此处从发送文字问题计时，不含 VAD 和 ASR，未做改动前后的同条件延迟对照。
+
 ## 在云环境复测
 
 使用 Python 3.12，安装 requirements.txt 并确保 ffmpeg 在 PATH 中。三项凭据由环境注入，无需写入仓库。先确认没有遗留的本地 Qwen 地址、模型或通用密钥覆盖云端配置。
@@ -20,7 +26,7 @@ export WSS_PROXY="$HTTPS_PROXY"
 python -m scripts.smoke_voice
 ```
 
-第一条命令离线运行，17 项通过。最后一条会实际调用一次 ASR、多次 LLM 和 Breeze，可能计费。脚本在本机临时端口启动应用，先通过 preview 合成固定问题，再用 ffmpeg 重采样，每 200 ms 通过 /api/turn 的 voice 模式发送一包，最后发送 stop。脚本检查事件顺序、采样率和非空 PCM，语义需对照输出确认。音频只保留在内存中。
+第一条命令离线运行，19 项通过。最后一条会实际调用一次 ASR、多次 LLM 和 Breeze，可能计费。脚本在本机临时端口启动应用，先通过 preview 合成固定问题，再用 ffmpeg 重采样，每 200 ms 通过 /api/turn 的 voice 模式发送一包，最后发送 stop。脚本检查事件顺序、采样率和非空 PCM，语义需对照输出确认。音频只保留在内存中。
 
 ## 历史实测结果与边界（89855ec）
 

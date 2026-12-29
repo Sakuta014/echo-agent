@@ -15,10 +15,13 @@ if str(SOURCE) not in sys.path:
 
 from alicization.brain.tws import PlaybackMonitor, StreamPiece, TurnContext, TwsConfig, TwsTurnEngine
 from alicization.brain.tws.pace import estimate_tokens
+from alicization.brain.tws.spoken import SpokenPipeline
 
 
 class CloudStreams:
-    def __init__(self, http, emit):
+    def __init__(self, http, emit, publish):
+        self.publish = publish
+        self.final_started = False
         self.harness = StreamingHarness(http)
         self.talker = Talker(http)
         self.emit = emit
@@ -46,11 +49,21 @@ class CloudStreams:
             raise RuntimeError("仅支持 Think-First")
         await self.emit("tws", phase="talker."+kind)
         started = monotonic()
+        # Speculative text may still be discarded by the engine. Only stream
+        # irrevocable final generation directly, through its spoken-text filters.
+        pipeline = None
+        if kind == "final":
+            self.final_started = True
+            pipeline = SpokenPipeline(lang=ctx.lang)
         response = self.talker.speak(ctx.messages[-1]["content"], thought, spoken, kind == "final", ctx.messages[:-1])
         async with aclosing(response) as stream:
             async for text in stream:
                 await self.first_text("talker", started, text)
+                if pipeline:
+                    await self.publish(pipeline.push(text))
                 yield StreamPiece(text=text, text_tokens=max(1, estimate_tokens(text)))
+        if pipeline:
+            await self.publish(pipeline.seal(drop_partial_tool=True))
         yield StreamPiece(finish_reason="stop")
 
     async def probe_once(self, *args, **kwargs):

@@ -58,6 +58,13 @@ def doubles(log, release=None, connections=None):
         if role == "talker":
             payload = json.loads(text)
             log.append((role, payload["回答要点"]))
+            if payload["问题"] == "测试追加":
+                response = web.StreamResponse(headers={"Content-Type":"text/event-stream"})
+                await response.prepare(request)
+                await response.write(sse("<think>隐藏</think>这是第一段").encode())
+                await asyncio.wait_for(release.wait(), 4)
+                await response.write((sse("接着说。")+"data: [DONE]\n\n").encode())
+                return response
             if payload["问题"] == "测试并行":
                 answer = "第二步，检查播放结果。" if payload["已说"] else "第一步，先验证声音。"
                 log.append(("prefix", payload["已说"]))
@@ -89,13 +96,20 @@ def doubles(log, release=None, connections=None):
             assert start["type"] == "turn.start"
             turn = start["turn_id"]
             await ws.send_json({"type":"turn.started", "turn_id":turn})
-            body = await ws.receive_json()
-            assert body["type"] == "text.append" and body["turn_id"] == turn
-            assert await ws.receive_json() == {"type":"turn.end","turn_id":turn}
-            log.append(("tts", body["text"]))
-            await ws.send_bytes(bytes(101))
-            await asyncio.sleep(.01)
-            await ws.send_bytes(bytes(9499))
+            parts = []
+            async for item in ws:
+                body = item.json()
+                assert body["turn_id"] == turn
+                if body["type"] == "turn.end":
+                    break
+                assert body["type"] == "text.append"
+                parts.append(body["text"])
+                await ws.send_bytes(bytes(101))
+                await asyncio.sleep(.01)
+                await ws.send_bytes(bytes(9499))
+            else:
+                return ws
+            log.append(("tts", "".join(parts)))
             await ws.send_json({"type":"turn.done", "turn_id":turn})
             await ws.send_json({"type":"usage.committed", "turn_id":turn})
         return ws
@@ -260,6 +274,35 @@ class VoiceTest(AioHTTPTestCase):
         with self.assertRaisesRegex(RuntimeError, "45000001"):
             volc.parse(struct.pack(">BBBBII", 17, 240, 16, 0, 45000001, 0))
 
+    async def test_audio_before_punctuation_and_turn_end(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json({"mode":"text", "text":"测试追加"})
+            replies = []
+            async for msg in ws:
+                if msg.type == WSMsgType.BINARY:
+                    self.release.set()
+                    continue
+                event = msg.json()
+                self.assertNotEqual(event["type"], "error")
+                if event["type"] == "reply":
+                    replies.append(event["text"])
+        self.assertTrue(self.release.is_set())
+        self.assertEqual(replies, ["这是第一段", "这是第一段接着说。"])
+        self.assertEqual([x for x in self.log if x[0]=="tts"], [("tts", replies[-1])])
+
+    async def test_cancel_during_upload(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json({"mode":"text", "text":"测试追加"})
+            async for msg in ws:
+                if msg.type == WSMsgType.BINARY:
+                    break
+                self.assertNotEqual(msg.json()["type"], "error")
+        async with asyncio.timeout(2):
+            while not self.connections[0].is_closing():
+                await asyncio.sleep(.01)
+        self.release.set()
+        self.assertFalse(any(x[0] == "tts" for x in self.log))
+
     async def test_think_first_audio_before_harness_end(self):
         phases, reply, samples = [], "", 0
         timings = []
@@ -290,6 +333,7 @@ class VoiceTest(AioHTTPTestCase):
         self.assertEqual(reply, "第一步，先验证声音。第二步，检查播放结果。")
         self.assertIn(("prefix", "第一步，先验证声音。"), self.log)
         self.assertGreaterEqual(samples, 9600)
+        self.assertEqual([x for x in self.log if x[0]=="tts"], [("tts", reply)])
 
     async def test_independent_provider_selection(self):
         with patch.dict(os.environ, {"byte_llm": "ark", "DEEPSEEK_API_KEY": "deep",

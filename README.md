@@ -1,6 +1,6 @@
 # Echo Agent
 
-点击一次「开始通话」，授权麦克风后即可连续对话。停顿后，Harness 流式生成回答要点，Alicization 的 TwsTurnEngine 按 Think-First 策略调度独立的 Talker 请求，Breeze 逐段合成。浏览器通过 WebSocket 回传已播样本数。短回答也经过 Talker。长回答可在 Harness 完成前开口，具体取决于两路模型速度。当前未接入 VoxTurn、Realtime 或工具循环。
+点击一次「开始通话」，授权麦克风后即可连续对话。停顿后，Harness 流式生成回答要点，Alicization 的 TwsTurnEngine 按 Think-First 策略调度独立的 Talker 请求，Breeze 在同一轮内持续接收文本并流式返回音频。浏览器通过 WebSocket 回传已播样本数。短回答也经过 Talker。长回答可在 Harness 完成前开口，具体取决于两路模型速度。当前未接入 VoxTurn、Realtime 或工具循环。
 
 云端实测记录与复测步骤见 [HANDOFF.md](HANDOFF.md)。
 
@@ -8,7 +8,7 @@
 
 浏览器在 Web Worker 中运行 Silero VAD v5，每 32 ms 检测一次人声，连续 16 帧（512 ms） 低于结束阈值后提交。音量只用于波形显示。Docker 构建时会下载并校验模型和 ONNX Runtime Web，运行时从本机加载。提交到首包音频到达期间，麦克风声音不会取消本轮，点「打断」可重新说。播放中持续说话约 224 ms 可打断。背景噪声、外放回声和长停顿可能误触发。静音会提交已录入的片段，挂断会关闭麦克风并取消当前请求。
 
-同一次通话保持麦克风开启，浏览器通过 `/api/turn?persistent=1` 跨轮复用 WebSocket。每轮 ASR 单独建立上游 WebSocket，Breeze 双向 WebSocket 在识别时提前建立，按 turn_id 复用。挂断或打断未完成的请求会关闭连接，避免串音。未带 persistent 参数的客户端保持单轮协议。方舟两路请求使用 HTTPS + SSE，读完响应并复用连接池。浏览器向两路模型传递最近最多 6 轮记录（序列化后最多 12000 字节），中断的回复整段不带入。页面最多显示 60 条消息，挂断后可回看，开始新通话时清空。文字对话和语音试听仍按单次请求运行。
+同一次通话保持麦克风开启，浏览器通过 `/api/turn?persistent=1` 跨轮复用 WebSocket。每轮 ASR 单独建立上游 WebSocket，Breeze 双向 WebSocket 在识别时提前建立，跨轮复用，每条回复使用独立的 turn_id。挂断或打断未完成的请求会关闭连接，避免串音。未带 persistent 参数的客户端保持单轮协议。方舟两路请求使用 HTTPS + SSE，读完响应并复用连接池。浏览器向两路模型传递最近最多 6 轮记录（序列化后最多 12000 字节），中断的回复整段不带入。页面最多显示 60 条消息，挂断后可回看，开始新通话时清空。文字对话和语音试听仍按单次请求运行。
 
 本地验证可先说「我叫小林」，等回复后问「我叫什么」，再在朗读时插话。观察对话记录、调度阶段和首包耗时。
 
@@ -61,7 +61,8 @@ python -m server
 
 - `packages/asr/providers/volc/` 实现火山引擎流式识别。
 - `packages/llm/providers/` 包含 `volc/`、`deepseek/` 和 `openai_compatible/`。前两者复用后者的流式 HTTP 实现。Harness 和 Talker 可分别选择供应商和模型。
-- `packages/tts/providers/breeze/` 实现 Breeze 流式合成。
+- `packages/tts/providers/breeze/` 通过 `stream_input` 并行发送文本和接收 PCM。一条回复只发一次 turn.start，随后多次 text.append，生成完成后发一次 turn.end，收完 turn.done 再复用连接。试听仍可用 stream(text)。
+- Talker 的最终回复通过 Alicization SpokenPipeline 过滤后增量发送，不等句末标点，由 Breeze 决定出声时机。思考期间的临时表达只发送引擎已确认的片段，避免读出撤回内容。网页 reply 事件仍携带累计全文。
 
 - `packages/harness/agent.py` 生成公开要点，`packages/talker/text.py` 负责口语表达。两路分别调用 LLM，只读取可见的 content。方舟默认由 Harness 使用 Seed 2.2 Turbo，Talker 使用 Seed 2.1 Lite（`doubao-seed-2-1-lite-260915`）。在方舟地址下，LLM_MODEL 不覆盖 Talker，需用 TALKER_MODEL 指定。可分别设置 HARNESS_PROVIDER、TALKER_PROVIDER（volc、deepseek 或 openai_compatible），以及各自的 _MODEL、_BASE_URL 和 _API_KEY。自定义地址需显式提供模型与密钥。不同端点之间不会自动转发原密钥。
 - `packages/runtime/coordinator.py` 编排会话，`runtime/tws/think_first.py` 并发生成和合成，`runtime/playback.py` 维护播放反馈。`integrations/alicization/tws_backend.py` 将两个云端流适配到上游引擎。长回答可能触发多次 Talker 与 TTS 请求，分别计费。

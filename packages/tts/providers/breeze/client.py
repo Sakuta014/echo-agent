@@ -54,7 +54,14 @@ class BreezeTTS:
             await self.ws.close()
             self.ws = None
 
-    async def stream(self, text):
+    def stream(self, text):
+        async def single():
+            yield text
+        return self.stream_input(single())
+
+    async def stream_input(self, chunks):
+        """One turn per reply, with concurrent text upload and PCM download."""
+        sender = None
         turn = uuid4().hex
         completed = False
         try:
@@ -80,8 +87,18 @@ class BreezeTTS:
                         if attempt or not reused:
                             raise
                         await self.close()
-                await ws.send_json({"type":"text.append", "turn_id":turn, "text":text})
-                await ws.send_json({"type":"turn.end", "turn_id":turn})
+                async def upload():
+                    try:
+                        async for text in chunks:
+                            if text:
+                                await ws.send_json({"type":"text.append", "turn_id":turn, "text":text})
+                        await ws.send_json({"type":"turn.end", "turn_id":turn})
+                    except Exception:
+                        # Wake the reader even when the failing producer sent no text.
+                        await ws.close()
+                        raise
+
+                sender = asyncio.create_task(upload())
                 tail = b""
                 async for msg in ws:
                     if msg.type == aiohttp.WSMsgType.BINARY:
@@ -97,12 +114,20 @@ class BreezeTTS:
                     if event.get("type") == "error":
                         raise RuntimeError("Breeze 合成失败，请检查音色与模型权限")
                     if event.get("turn_id") == turn and event.get("type") == "turn.done":
+                        if not sender.done():
+                            raise RuntimeError("Breeze 在文本发送结束前完成合成")
+                        await sender
                         if tail:
                             raise RuntimeError("Breeze 音频帧不完整")
                         completed = True
                         return
+                if sender.done():
+                    await sender
                 raise RuntimeError("Breeze WebSocket 提前断开")
         finally:
+            if sender:
+                sender.cancel()
+                await asyncio.gather(sender, return_exceptions=True)
             if not completed:
                 await self.close()
 
