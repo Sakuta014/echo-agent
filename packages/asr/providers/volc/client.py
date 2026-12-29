@@ -39,7 +39,7 @@ def frame(data, *, config=False, last=False):
     return struct.pack(">BBBBI", 0x11, kind, 0x11 if config else 1, 0, len(payload)) + payload
 
 
-def parse(data):
+def decode(data):
     kind, flags = data[1] >> 4, data[1] & 15
     offset = (data[0] & 15) * 4
     if kind == 15:
@@ -59,7 +59,19 @@ def parse(data):
     result = obj.get("result") or {}
     if isinstance(result, list):
         result = result[0] if result else {}
-    return result.get("text", ""), bool(flags & 2)
+    return result, bool(flags & 2), (obj.get("audio_info") or {}).get("duration", 0)
+
+
+def parse(data):
+    result, done, _ = decode(data)
+    return result.get("text", ""), done
+
+
+def config_frame(**options):
+    config = {"user": {"uid": "echo-web"},
+              "audio": {"format": "pcm", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1},
+              "request": {"model_name": "bigmodel", "enable_itn": True, "enable_punc": True, **options}}
+    return frame(json.dumps(config).encode(), config=True)
 
 
 class VolcASR:
@@ -67,11 +79,8 @@ class VolcASR:
         self.http = http
 
     async def recognize(self, chunks, partial):
-        config = {"user": {"uid": "echo-web"},
-                  "audio": {"format": "pcm", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1},
-                  "request": {"model_name": "bigmodel", "enable_itn": True, "enable_punc": True}}
         async with self.http.ws_connect(URL, headers=headers(), compress=0) as ws:
-            await ws.send_bytes(frame(json.dumps(config).encode(), config=True))
+            await ws.send_bytes(config_frame())
             packets = 0
             ended = False
 

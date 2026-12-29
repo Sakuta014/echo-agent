@@ -2,9 +2,22 @@
 
 当前采用 Think-First 双流。先运行 git submodule update --init vendor/Alicization。方舟 Harness 使用 Seed 2.2 Turbo，Talker 默认使用 Seed 2.1 Lite（可由 TALKER_MODEL 覆盖）。两次云端复测均通过，合成输入“请问中国的首都是哪里？”，均回答“中国的首都是北京。”。从发送 stop 到收到首包 PCM 分别为 4.84 秒和 2.57 秒，均包含 ASR 收尾、两路模型和 Breeze。短问题均在 harness.done 后进入 talker.final。
 
+## 通话级 ASR
+
+浏览器默认在麦克风授权后请求 `/api/turn?persistent=1&continuous=1`。本地 VAD 512 ms 控制轮次提交，服务端 end_window_size=500 和二遍识别控制分句定稿。全量结果按本轮音频起点过滤，使用分句结束时间去重。播放时打断只取消回复，录音时取消则重置 ASR。静音和播放期间由 Echo 发送零值 PCM，可能持续计费。设置 ASR_CONTINUOUS=0 重启并刷新可回退。未验证数小时通话的服务时限和账单。
+
+在云环境执行 `WSS_PROXY="$HTTPS_PROXY" python -m scripts.compare_asr`。脚本调用 Breeze 合成两段语音，再分别使用独立连接和提前 2.5 秒启动的长连接重放，会计费。一次样本如下，单位为毫秒。
+
+| 输入 | 逐轮首字 | 持续首字 | 逐轮 stop 到定稿 | 持续 stop 到定稿 |
+| --- | ---: | ---: | ---: | ---: |
+| 你好 | 2034 | 578 | 1105 | 290 |
+| 中国的首都是哪里 | 2418 | 806 | 296 | 369 |
+
+两个模式的识别配置不同，差值包含预热、分句方式和网络波动。另用本地 WebSocket 测试客户端通过完整双模型链路连续发送上述两个问题，只有一次 ASR 握手，两轮均收到独立转写、PCM 和 done。未覆盖真实浏览器的声学回声及播放体验。
+
 ## Breeze 双向输入
 
-同一条回复只使用一个合成轮次，最终回复按可朗读文本增量追加。思考期间仍需等待引擎确认。取消会关闭未完成的合成连接。ASR 仍每轮新建连接。
+同一条回复只使用一个合成轮次，最终回复按可朗读文本增量追加。思考期间仍需等待引擎确认。取消会关闭未完成的合成连接。
 
 真实接口单测中，首包 PCM 在 turn.started 后 0.71 秒到达，turn.end 在 2.53 秒发出。通过持久连接连续发送两个文字问题，长答共 64 次文本更新，第 32 次更新后已收到音频（3.672 秒），最后一次文本更新在 3.905 秒。短答首包约 3.13 秒，晚于最后一次更新。两轮均收到 done。此处从发送文字问题计时，不含 VAD 和 ASR，未做改动前后的同条件延迟对照。
 
@@ -16,7 +29,7 @@
 | --- | --- | --- |
 | 字节流式 ASR 2.0 | BYTE_PLUS | bigmodel_async，volc.seedasr.sauc.duration，16 kHz 单声道 PCM16LE |
 | 火山方舟 | byte_llm（小写） | https://ark.cn-beijing.volces.com/api/v3，Harness 用 doubao-seed-2-2-turbo-261215，Talker 用 doubao-seed-2-1-lite-260915 |
-| Breeze TTS 2 | TTS | breeze-tts-2，24 kHz 单声道 PCM16LE |
+| Breeze TTS 2 | TTS | breeze-tts-2.6，24 kHz 单声道 PCM16LE |
 
 ASR 优先读取 VOLC_API_KEY，再读取 BYTE_PLUS，最后尝试旧版 APP ID 和 Access Token。LLM_API_KEY 优先于 byte_llm。只有默认方舟地址会使用 byte_llm。切换供应商前请核对通用密钥与地址是否匹配。/api/config 只反映配置是否存在，无法验证鉴权与额度。
 
@@ -26,7 +39,7 @@ export WSS_PROXY="$HTTPS_PROXY"
 python -m scripts.smoke_voice
 ```
 
-第一条命令离线运行，19 项通过。最后一条会实际调用一次 ASR、多次 LLM 和 Breeze，可能计费。脚本在本机临时端口启动应用，先通过 preview 合成固定问题，再用 ffmpeg 重采样，每 200 ms 通过 /api/turn 的 voice 模式发送一包，最后发送 stop。脚本检查事件顺序、采样率和非空 PCM，语义需对照输出确认。音频只保留在内存中。
+第一条命令离线运行，25 项通过。最后一条会实际调用一次 ASR、多次 LLM 和 Breeze，可能计费。脚本在本机临时端口启动应用，先通过 preview 合成固定问题，再用 ffmpeg 重采样，每 200 ms 通过 /api/turn 的 voice 模式发送一包，最后发送 stop。脚本检查事件顺序、采样率和非空 PCM，语义需对照输出确认。音频只保留在内存中。
 
 ## 历史实测结果与边界（89855ec）
 

@@ -8,7 +8,11 @@
 
 浏览器在 Web Worker 中运行 Silero VAD v5，每 32 ms 检测一次人声，连续 16 帧（512 ms） 低于结束阈值后提交。音量只用于波形显示。Docker 构建时会下载并校验模型和 ONNX Runtime Web，运行时从本机加载。提交到首包音频到达期间，麦克风声音不会取消本轮，点「打断」可重新说。播放中持续说话约 224 ms 可打断。背景噪声、外放回声和长停顿可能误触发。静音会提交已录入的片段，挂断会关闭麦克风并取消当前请求。
 
-同一次通话保持麦克风开启，浏览器通过 `/api/turn?persistent=1` 跨轮复用 WebSocket。每轮 ASR 单独建立上游 WebSocket，Breeze 双向 WebSocket 在识别时提前建立，跨轮复用，每条回复使用独立的 turn_id。挂断或打断未完成的请求会关闭连接，避免串音。未带 persistent 参数的客户端保持单轮协议。方舟两路请求使用 HTTPS + SSE，读完响应并复用连接池。浏览器向两路模型传递最近最多 6 轮记录（序列化后最多 12000 字节），中断的回复整段不带入。页面最多显示 60 条消息，挂断后可回看，开始新通话时清空。文字对话和语音试听仍按单次请求运行。
+浏览器默认使用 `/api/turn?persistent=1&continuous=1`。麦克风授权后，Echo 为本次通话建立一条字节 ASR 连接。发言时传送 160 ms 音频包。等待、静音及播放期间由服务端发送全零 PCM，不上传这段时间的麦克风原声。**静音也可能计入音频时长**，结束通话请挂断。设置 `ASR_CONTINUOUS=0` 并重启服务、刷新页面可恢复每轮建连。
+
+本地 Silero 判停后，浏览器发送 stop。字节二遍识别使用 500 ms 的分句窗口。Echo 从全量 utterances 中按结束时间排除旧轮，合并本轮 definite 已定稿的分句后调用一次 Harness。两个判停过程同时进行。未定稿的文字只展示，提交后 3 秒仍未定稿会重置识别并提示重说。连接中断后最多重连一次，仅回放本轮暂存在内存中的音频。手动取消录音时丢弃当前识别流，避免串入下一轮。
+
+Breeze 在识别时提前连接，跨轮复用，每条回复使用独立的 turn_id。播放中打断使用 cancel/cancelled 消息隔离旧回复，保留通话和 ASR 连接。挂断时释放连接。仅带 persistent=1 的客户端沿用每轮独立识别。未带 persistent 参数的客户端保持单轮协议。方舟两路请求使用 HTTPS + SSE，读完响应并复用连接池。浏览器向两路模型传递最近最多 6 轮记录（序列化后最多 12000 字节），中断的回复整段不带入。页面最多显示 60 条消息，挂断后可回看，开始新通话时清空。文字对话和语音试听仍按单次请求运行。
 
 本地验证可先说「我叫小林」，等回复后问「我叫什么」，再在朗读时插话。观察对话记录、调度阶段和首包耗时。
 
@@ -48,7 +52,7 @@ python -m server
 | 文字对话 | 输入问题，显示并朗读模型回答 | TTS、byte_llm（或 LLM_API_KEY） |
 | 语音对话 | 开始通话，授权麦克风，说完停顿，结束时挂断 | 以上两项、BYTE_PLUS（或 VOLC_API_KEY） |
 
-- [字节双向流式 ASR](https://www.volcengine.com/docs/6561/1354869) 使用 bigmodel_async。默认 VOLC_RESOURCE_ID 为 volc.seedasr.sauc.duration（2.0 小时版），请按实际开通的资源调整。旧控制台改设 VOLC_APP_ID 和 VOLC_ACCESS_TOKEN。音频按 16 kHz 单声道 PCM16LE 上传，每包约 200 ms，每轮最长约 60 秒，通话可持续多轮。
+- [字节双向流式 ASR](https://www.volcengine.com/docs/6561/1354869) 使用 bigmodel_async。默认 VOLC_RESOURCE_ID 为 volc.seedasr.sauc.duration（2.0 小时版），请按实际开通的资源调整。旧控制台改设 VOLC_APP_ID 和 VOLC_ACCESS_TOKEN。音频按 16 kHz 单声道 PCM16LE 上传，浏览器每包约 160 ms，每轮最长约 60 秒，通话可持续多轮。
 - 方舟默认使用 `LLM_BASE_URL=https://ark.cn-beijing.volces.com/api/v3` 和 `LLM_MODEL=doubao-seed-2-2-turbo-261215`。方舟专用变量为小写 `byte_llm`。ASR 的 `BYTE_PLUS` 无法用于方舟。
 - **升级注意**：通用 `LLM_API_KEY` 优先，发送到当前配置的地址。旧版用它访问 DeepSeek 的用户请先显式设置 `LLM_BASE_URL=https://api.deepseek.com` 和 `LLM_MODEL=deepseek-flash`。仅设置 `DEEPSEEK_API_KEY` 仍自动使用 DeepSeek。切换本地 Qwen 等兼容服务时请同时指定地址、模型和对应的通用密钥，地址填到 /chat/completions 前一级。
 - [Breeze TTS 2.6](https://docs.breezeblue.ai/guides/bidirectional-text-to-speech) 使用环境变量 TTS。默认中文音色浅夏余音，可通过 BREEZE_VOICE_ID 修改。每次最多合成 1000 字，输出为 24 kHz 单声道 PCM16LE。

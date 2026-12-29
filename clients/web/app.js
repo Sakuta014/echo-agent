@@ -95,7 +95,7 @@ function choose(next) {
   $('mute').hidden = $('cancel').hidden = true
   $('go').className = ''
   $('go').textContent = {voice:'开始通话',text:'发送并朗读',preview:'合成并播放'}[mode]
-  $('hint').textContent = voice ? '停顿后自动回复，播放时说话可打断' : ''
+  $('hint').textContent = voice ? (config.continuous ? '持续识别已开启，静音时长也可能计费' : '停顿后自动回复，播放时说话可打断') : ''
   status(voice ? '准备好了吗？' : '等待输入')
   draw()
 }
@@ -143,7 +143,11 @@ function endTurn(s, interrupted=false) {
   const row=t.cells.total.parentNode
   row.className=interrupted?'cut':''
   if (interrupted) row.cells[0].textContent+='*'
-  if (mode!=='voice' || !t.done) t.ws.close()
+  if (mode==='voice' && interrupted && !t.done && active===s && t.ws.readyState===1) {
+    // Ignore old PCM until the server has cancelled synthesis and drained this turn.
+    t.ws.cancels = (t.ws.cancels || 0) + 1
+    t.ws.send(JSON.stringify({type:'cancel'}))
+  } else if (mode!=='voice' || !t.done) t.ws.close()
   for (const src of t.sources) src.stop()
   if (t.question && mode==='voice') {
     // Keep the question on interruption, never feed unplayed answers back.
@@ -216,11 +220,18 @@ function send(t,data) {
     }
   }
 }
+function callSocket() {
+  const path='/api/turn?persistent=1&trace=1'+(config.continuous?'&continuous=1':'')
+  return new WebSocket(new URL(path,location.href.replace(/^http/,'ws')))
+}
 function begin(s,text='') {
   endTurn(s,true)
-  const path=mode==='voice'?'/api/turn?persistent=1&trace=1':'/api/turn?trace=1'
-  const ws=s.socket?.readyState===WebSocket.OPEN ? s.socket :
-    (s.socket=new WebSocket(new URL(path,location.href.replace(/^http/,'ws'))))
+  if (mode!=='voice') {
+    s.socket=new WebSocket(new URL('/api/turn?trace=1',location.href.replace(/^http/,'ws')))
+  } else if (!s.socket || s.socket.readyState>WebSocket.OPEN) {
+    s.socket=callSocket()
+  }
+  const ws=s.socket
   const t = s.turn = {ws,user:bubble('user'),sources:new Set(),played:0,start:performance.now(),
     pending:[],packet:[],frames:0,sentPackets:0,quiet:0,recording:mode==='voice',answer:''}
   show(t.user,text || '…')
@@ -238,6 +249,10 @@ function begin(s,text='') {
   }
   if (ws.readyState===WebSocket.OPEN) ws.onopen()
   ws.onmessage=({data})=>{
+    if (ws.cancels) {
+      if (typeof data==='string' && JSON.parse(data).type==='cancelled') ws.cancels--
+      return
+    }
     if (s.turn!==t) return
     if (data instanceof ArrayBuffer) return play(s,t,data)
     const e=JSON.parse(data)
@@ -270,7 +285,7 @@ function begin(s,text='') {
           show(t.user,'识别等包超时，请再说一次')
           endTurn(s)
           listening(s)
-        } else if (mode==='voice' && e.stage==='asr' && e.message.startsWith('未识别到语音')) {
+        } else if (mode==='voice' && e.stage==='asr' && /^(未识别到语音|ASR 连接中断)/.test(e.message)) {
           show(t.user,'没听清，请再说一次')
           endTurn(s)
           listening(s)
@@ -398,6 +413,7 @@ async function start() {
     status('正在打开麦克风')
     s.stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}})
     if (active!==s) return s.stream.getTracks().forEach(track=>track.stop())
+    if (config.continuous) s.socket=callSocket()
     s.stream.getAudioTracks()[0].onended=()=>finish(s,'麦克风已断开')
     s.node=new AudioWorkletNode(s.mic,'capture')
     s.node.onprocessorerror=()=>finish(s,'麦克风采集异常，请重新开始通话')

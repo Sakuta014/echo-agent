@@ -6,7 +6,7 @@ from pathlib import Path
 import aiohttp
 from aiohttp import web, WSMsgType
 
-from packages.asr.registry import selected_asr
+from packages.asr.registry import continuous_enabled, open_continuous, selected_asr
 from packages.llm.registry import role_config
 from packages.llm.providers.openai_compatible.client import transport_trace
 from packages.tts.registry import selected_tts
@@ -52,7 +52,7 @@ async def config(request):
     asr_name, asr = selected_asr()
     tts_name, tts = selected_tts()
     return web.json_response({
-        "asr": asr_name, "tts": tts_name, "voice": tts.voice_id(),
+        "continuous": continuous_enabled(), "asr": asr_name, "tts": tts_name, "voice": tts.voice_id(),
         "model": model, "talker": talker, "strategy": "think_first",
         "tts_error": tts.configuration_error() if tts_name == "breeze" else None,
         "ready": {
@@ -67,6 +67,8 @@ async def voice(request):
     ws = web.WebSocketResponse(max_msg_size=16384, heartbeat=20)
     await ws.prepare(request)
     session = CallSession(request.query.get("persistent") == "1", request.query.get("trace") == "1")
+    if session.persistent and request.query.get("continuous") == "1":
+        session.asr = open_continuous(request.app[HTTP])
     task = None
     recording = False
     try:
@@ -75,6 +77,14 @@ async def voice(request):
                 start = json.loads(msg.data)
                 if not isinstance(start, dict):
                     raise ValueError()
+                if start.get("type") == "cancel" and session.persistent:
+                    if task:
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                    task = None
+                    recording = False
+                    await ws.send_json({"type": "cancelled"})
+                    continue
                 if start.get("type") == "playback" and task and not recording:
                     flow.feedback(start.get("samples"))
                     continue
@@ -103,7 +113,13 @@ async def voice(request):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         finally:
-            await session.close()
+            # aiohttp may cancel the handler during the peer's close handshake.
+            cleanup = asyncio.create_task(session.close())
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                await cleanup
+                raise
     return ws
 
 

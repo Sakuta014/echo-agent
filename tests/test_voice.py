@@ -16,8 +16,8 @@ from packages.tts.providers.breeze import client as breeze
 from packages.asr.providers.volc import client as volc
 
 
-def result(text, final):
-    payload = gzip.compress(json.dumps({"result": {"text": text}}).encode())
+def result(text, final, **fields):
+    payload = gzip.compress(json.dumps({"result": {"text": text, **fields}}).encode())
     return struct.pack(">BBBBiI", 17, 147 if final else 145, 17, 0,
                        -2 if final else 1, len(payload)) + payload
 
@@ -33,7 +33,15 @@ def doubles(log, release=None, connections=None):
         await ws.prepare(request)
         cfg = await ws.receive_bytes()
         assert cfg[:4] == bytes.fromhex("11101100")
-        assert json.loads(gzip.decompress(cfg[8:]))["audio"]["rate"] == 16000
+        config = json.loads(gzip.decompress(cfg[8:]))
+        assert config["audio"]["rate"] == 16000
+        continuous = config["request"].get("show_utterances")
+        if continuous:
+            assert config["request"]["enable_nonstream"]
+            assert config["request"]["end_window_size"] == 500
+            log.append(("open", request.headers["X-Api-Connect-Id"]))
+        position = 0
+        sentences = []
         async for msg in ws:
             if msg.type != WSMsgType.BINARY:
                 break
@@ -41,8 +49,29 @@ def doubles(log, release=None, connections=None):
             assert len(data)-8 == int.from_bytes(data[4:8], "big")
             pcm = gzip.decompress(data[8:])
             if data[1] == 0x22:
+                if continuous:
+                    log.append(("end", position))
+                    break
                 await ws.send_bytes(result("你好", True))
                 break
+            if continuous:
+                position += len(pcm)//32
+                if not any(pcm):
+                    continue
+                code = pcm[0]
+                if code == 3 and not any(k == "dropped" for k, _ in log):
+                    log.append(("dropped", position))
+                    await ws.close()
+                    break
+                if code == 4:
+                    continue
+                word = {1:"你好", 2:"再见", 3:"恢复", 5:"测试追加"}[code]
+                segment = dict(text=word, end_time=position, definite=False)
+                await ws.send_bytes(result("", False, utterances=sentences+[segment]))
+                segment["definite"] = True
+                sentences.append(segment)
+                await ws.send_bytes(result("", False, utterances=sentences+[segment]))
+                continue
             log.append(("asr", len(pcm)))
             await ws.send_bytes(result("你", False))
         return ws
@@ -136,6 +165,112 @@ class VoiceTest(AioHTTPTestCase):
             "NO_PROXY":"127.0.0.1,localhost",
         }, clear=True))
         return create_app()
+
+    async def test_disable_continuous(self):
+        os.environ["ASR_CONTINUOUS"] = "0"
+        self.assertFalse((await (await self.client.get("/api/config")).json())["continuous"])
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn?persistent=1&continuous=1") as ws:
+            await ws.send_json({"mode":"voice"})
+            await ws.send_bytes(bytes(5120))
+            await ws.send_str("stop")
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT and msg.json()["type"] == "done":
+                    break
+        self.assertIn(("asr", 5120), self.log)
+        self.assertFalse(any(k == "open" for k, _ in self.log))
+
+    async def test_cancel_recording_discards_unsubmitted_audio(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn?persistent=1&continuous=1") as ws:
+            await ws.send_json({"mode":"voice"})
+            await ws.send_bytes(bytes([1])*5120)
+            while (await ws.receive_json())["type"] != "partial":
+                pass
+            await ws.send_json({"type":"cancel"})
+            while (await ws.receive_json())["type"] != "cancelled":
+                pass
+            await ws.send_json({"mode":"voice"})
+            await ws.send_bytes(bytes([2])*5120)
+            await ws.send_str("stop")
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT and msg.json()["type"] == "done":
+                    break
+        self.assertEqual([t for k,t in self.log if k == "llm"], ["再见"])
+
+    async def test_continuous_boundaries(self):
+        async with asyncio.timeout(6), self.client.ws_connect("/api/turn?persistent=1&continuous=1") as ws:
+            for codes, expected in [([1, 2], "你好再见"), ([1], "你好"), ([1], "你好")]:
+                await ws.send_json({"mode":"voice"})
+                for code in codes:
+                    await ws.send_bytes(bytes([code])*5120)
+                await ws.send_str("stop")
+                texts = []
+                async for msg in ws:
+                    if msg.type == WSMsgType.TEXT:
+                        e = msg.json()
+                        self.assertNotEqual(e["type"], "error")
+                        if e["type"] == "transcript":
+                            texts.append(e["text"])
+                        if e["type"] == "done":
+                            break
+                self.assertEqual(texts, [expected])
+            self.assertEqual(sum(k == "open" for k, _ in self.log), 1)
+            self.assertFalse(any(k == "end" for k, _ in self.log))
+        async with asyncio.timeout(2):
+            while not any(k == "end" for k, _ in self.log):
+                await asyncio.sleep(.01)
+
+    async def test_continuous_replay_on_disconnect(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn?persistent=1&continuous=1") as ws:
+            await ws.send_json({"mode":"voice"})
+            await ws.send_bytes(bytes([3])*5120)
+            await ws.send_str("stop")
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT:
+                    e = msg.json()
+                    self.assertNotEqual(e["type"], "error")
+                    if e["type"] == "done":
+                        break
+        self.assertEqual(sum(k == "open" for k, _ in self.log), 2)
+        self.assertEqual([t for k, t in self.log if k == "llm"], ["恢复"])
+
+    async def test_continuous_interrupt_playback(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn?persistent=1&continuous=1") as ws:
+            await ws.send_json({"mode":"voice"})
+            await ws.send_bytes(bytes([5])*5120)
+            await ws.send_str("stop")
+            async for msg in ws:
+                if msg.type == WSMsgType.BINARY:
+                    break
+                self.assertNotEqual(msg.json()["type"], "error")
+            await ws.send_json({"type":"cancel"})
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT and msg.json()["type"] == "cancelled":
+                    break
+            self.release.set()
+            await ws.send_json({"mode":"voice"})
+            await ws.send_bytes(bytes([2])*5120)
+            await ws.send_str("stop")
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT:
+                    e = msg.json()
+                    self.assertNotEqual(e["type"], "error")
+                    if e["type"] == "done":
+                        break
+        self.assertEqual(sum(k == "open" for k, _ in self.log), 1)
+        self.assertEqual([t for k,t in self.log if k == "llm"], ["测试追加", "再见"])
+
+    @patch("packages.asr.providers.volc.continuous.SETTLE_TIMEOUT", .15)
+    async def test_continuous_silence_never_repeats_last_turn(self):
+        async with asyncio.timeout(4), self.client.ws_connect("/api/turn?persistent=1&continuous=1") as ws:
+            for code in [1,4]:
+                await ws.send_json({"mode":"voice"})
+                await ws.send_bytes(bytes([code])*5120)
+                await ws.send_str("stop")
+                async for msg in ws:
+                    if msg.type == WSMsgType.TEXT and msg.json()["type"] in ("done","error"):
+                        break
+            self.assertEqual(msg.json()["stage"], "asr")
+        self.assertEqual([t for k,t in self.log if k == "llm"], ["你好"])
 
     async def test_persistent_call(self):
         async with asyncio.timeout(5), self.client.ws_connect("/api/turn?persistent=1") as ws:

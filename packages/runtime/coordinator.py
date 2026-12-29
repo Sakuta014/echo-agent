@@ -49,7 +49,7 @@ async def turn(ws, http, start, queue, flow, session):
             session.synthesizer(http).warm()
             stage = "asr"
             await emit(stage)
-            asr = make_asr(http)
+            asr = session.asr or make_asr(http)
             async with asyncio.timeout(85):
                 text = (await asr.recognize(chunks(), lambda s: emit("partial", text=s))).strip()
         if not text or len(text) > 2000:
@@ -110,6 +110,7 @@ class CallSession:
         self.trace = trace
         self.warming = []
         self.tts = None
+        self.asr = None
 
     def preconnect(self, http):
         if not self.warming and role_config("HARNESS")[0] == ARK:
@@ -121,6 +122,8 @@ class CallSession:
         return self.tts
 
     async def close(self):
+        if self.asr:
+            await self.asr.close()
         for task in self.warming:
             task.cancel()
         if self.warming:
