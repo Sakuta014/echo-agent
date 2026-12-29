@@ -326,6 +326,7 @@ function loadVad(s) {
     }
   })
 }
+const END_SILENCE_FRAMES = 16 // 512 ms at 32 ms per Silero frame
 function capture(s,frame,probability) {
   if (active!==s || s.muted) return
   $('vad').textContent='Silero · 人声 '+Math.round(probability*100)+'%'
@@ -338,7 +339,7 @@ function capture(s,frame,probability) {
   if (t?.recording) {
     append(t,frame)
     t.quiet=probability<.35 ? t.quiet+1 : 0
-    if (t.quiet>=23 || t.frames>=1870) commit(t)
+    if (t.quiet>=END_SILENCE_FRAMES || t.frames>=1870) commit(t)
     return
   }
   // A submitted turn owns the call until playback starts or the user cancels.
