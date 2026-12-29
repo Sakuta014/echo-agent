@@ -1,6 +1,7 @@
 import asyncio
 import aiohttp
 
+from packages.diagnostics import current
 from packages.asr.registry import make_asr
 from packages.llm.registry import role_config
 from packages.llm.providers.volc.client import BASE as ARK
@@ -24,10 +25,28 @@ def call_history(items):
     return messages
 
 
-async def turn(ws, http, start, queue, flow, session):
+async def turn(ws, http, start, queue, flow, session, trace=None):
     stage = "input"
 
+    # Each turn runs in its own asyncio task. Children inherit this trace.
+    current.set(trace)
+
+    async def audio(pcm):
+        first = trace and trace.mark("pcm")
+        await ws.send_bytes(pcm)
+        if first:
+            await emit("timeline", times=trace.snapshot())
+
     async def emit(kind, **data):
+        if trace:
+            if kind == "tws":
+                trace.mark(data["phase"])
+            elif kind == "latency":
+                trace.mark(data["role"] + ".first")
+            elif kind in ("transcript", "reply", "tts"):
+                trace.mark(kind)
+            elif kind in ("done", "error"):
+                data["times"] = trace.snapshot()
         await ws.send_json({"type": kind, **data})
 
     if session.trace:
@@ -62,7 +81,7 @@ async def turn(ws, http, start, queue, flow, session):
             stage = "tws"
             await emit("llm")
             async with asyncio.timeout(120):
-                await flow.run(http, text, emit, tts, ws.send_bytes, history)
+                await flow.run(http, text, emit, tts, audio, history)
         else:
             stage = "tts"
             if len(text) > 1000:
@@ -70,7 +89,7 @@ async def turn(ws, http, start, queue, flow, session):
             await emit(stage, rate=tts.rate)
             sent = False
             async for pcm in tts.stream(text):
-                await ws.send_bytes(pcm)
+                await audio(pcm)
                 sent = True
             if not sent:
                 raise RuntimeError("空音频")

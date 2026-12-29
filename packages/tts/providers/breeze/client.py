@@ -5,6 +5,8 @@ from uuid import uuid4
 
 import aiohttp
 
+from packages.diagnostics import mark
+
 URL = "wss://api.breeze.blue/v1/text-to-speech"
 
 
@@ -68,12 +70,15 @@ class BreezeTTS:
                         self.opening = None
                     ws = self.ws
                     try:
+                        mark("tts.start")
                         await ws.send_json({"type": "turn.start", "turn_id": turn})
                         event = await ws.receive_json(timeout=10)
                         # Usage receipts for the previous turn may arrive after turn.done.
                         while event.get("type", "").startswith("usage."):
                             event = await ws.receive_json(timeout=10)
                         if event.get("type") == "turn.started" and event.get("turn_id", turn) == turn:
+                            if mark("tts.started"):
+                                mark("tts.reused" if reused else "tts.ready")
                             break
                         raise RuntimeError("Breeze 无法启动合成")
                     except (aiohttp.ClientError, OSError, TypeError, TimeoutError, RuntimeError):
@@ -81,6 +86,7 @@ class BreezeTTS:
                             raise
                         await self.close()
                 await ws.send_json({"type":"text.append", "turn_id":turn, "text":text})
+                mark("tts.text")
                 await ws.send_json({"type":"turn.end", "turn_id":turn})
                 tail = b""
                 async for msg in ws:

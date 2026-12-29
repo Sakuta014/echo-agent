@@ -93,3 +93,12 @@ python3.12 -m venv .venv
 python -m pip install -r integrations/alicization/requirements-test.txt
 PYTHONPATH=vendor/Alicization/src python -m unittest integrations.alicization.test_backend -v
 ```
+
+## 定位首音延迟
+
+展开「延迟调试」，点击轮次查看服务端时间线。点「导出耗时 JSON」保存本次通话的时间数据，不含转写、回答、音频或密钥。对照测试可先问「一加一等于几」，再问「解释 TCP 三次握手，按顺序说明每一步的作用和失败后果」。长问题也不保证触发提前播报，取决于要点流的内容和速度。
+
+- **仅收尾** 表示本轮只调用了 final Talker。**分段调用** 表示尝试了中途表达，但未观察到 Talker 请求头在 Harness 结束前发出。
+- **请求重叠**、**首段提前**、**首包提前** 分别表示 Harness 结束前已经发出 Talker 请求头、得到可合成文本、收到首包 PCM，显示当轮达到的最远一步。首包提前并不等于用户已经听到声音，也不能单独证明相对其他架构的加速幅度。
+- 浏览器 metrics.total 从提交计到收到首包，服务端 times 从收到 stop 或文字请求计时。语音的 transcript 是提交后剩余的识别等待。所有字段单位为 ms，未发生的事件不填。首包前被强制断开的轮次可能没有服务端时间线。
+- 两路模型分别观察调用到请求头发出、请求头发出到首个非空文本。后者含网络、排队、模型生成等耗时。harness.done 以读取完要点流为准。Breeze 分开记录等待连接、启动一轮、发送文本到收到 PCM。各项只记录首次事件，后续分段不会覆盖。

@@ -4,16 +4,25 @@ from contextvars import ContextVar
 
 import aiohttp
 
+from packages.diagnostics import mark, model_role
+
 progress = ContextVar("llm_progress", default=None)
 
 
 def transport_trace():
     trace = aiohttp.TraceConfig()
 
+    async def reused(session, ctx, params):
+        ctx.reused = True
+
     async def sent(session, ctx, params):
         if ctx.trace_request_ctx == "llm" and progress.get():
+            role = model_role.get()
+            if role and mark(role + ".sent"):
+                mark(role + (".reused" if getattr(ctx, "reused", False) else ".new"))
             await progress.get()("sent")
 
+    trace.on_connection_reuseconn.append(reused)
     trace.on_request_headers_sent.append(sent)
     return trace
 

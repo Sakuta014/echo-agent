@@ -6,6 +6,7 @@ from pathlib import Path
 import aiohttp
 from aiohttp import web, WSMsgType
 
+from packages.diagnostics import TurnTrace
 from packages.asr.registry import selected_asr
 from packages.llm.registry import role_config
 from packages.llm.providers.openai_compatible.client import transport_trace
@@ -82,8 +83,11 @@ async def voice(request):
                     raise ValueError()
                 queue = asyncio.Queue(maxsize=320)
                 flow = ThinkFirst()
-                task = asyncio.create_task(turn(ws, request.app[HTTP], start, queue, flow, session))
                 recording = start.get("mode") == "voice"
+                trace = TurnTrace() if session.trace else None
+                if trace and not recording:
+                    trace.mark("submit")
+                task = asyncio.create_task(turn(ws, request.app[HTTP], start, queue, flow, session, trace))
                 size = 0
             elif recording and msg.type == WSMsgType.BINARY:
                 size += len(msg.data)
@@ -91,6 +95,8 @@ async def voice(request):
                     raise ValueError()
                 queue.put_nowait(msg.data)
             elif recording and msg.type == WSMsgType.TEXT and msg.data == "stop":
+                if trace:
+                    trace.mark("submit")
                 queue.put_nowait(None)
                 recording = False
             else:

@@ -256,10 +256,64 @@ class VoiceTest(AioHTTPTestCase):
         with self.assertRaisesRegex(RuntimeError, "45000001"):
             volc.parse(struct.pack(">BBBBII", 17, 240, 16, 0, 45000001, 0))
 
+    async def test_serial_trace_per_voice_turn(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn?persistent=1&trace=1") as ws:
+            for i in range(2):
+                await ws.send_json({"mode":"voice"})
+                await ws.send_bytes(bytes(6400))
+                await ws.send_str("stop")
+                async for msg in ws:
+                    if msg.type == WSMsgType.BINARY:
+                        continue
+                    event = msg.json()
+                    self.assertNotEqual(event["type"], "error")
+                    if event["type"] == "done":
+                        break
+                times = event["times"]
+                self.assertEqual(times["submit"], 0)
+                self.assertNotIn("talker.think", times)
+                self.assertIn("tts.reused" if i else "tts.ready", times)
+                order = ["submit", "transcript", "harness.start", "harness.sent", "harness.first",
+                         "harness.done", "talker.final", "talker.sent", "talker.first", "reply",
+                         "tts", "tts.start", "tts.started", "tts.text", "pcm"]
+                self.assertEqual([k for k in times if k in order], order)
+                self.assertNotIn("你好", json.dumps(times, ensure_ascii=False))
+
+    async def test_request_overlap_without_early_audio(self):
+        # Let Harness finish as soon as Talker sends headers. Delay the first TTS chunk
+        # until Harness has closed, without relying on wall-clock sleeps.
+        gate = asyncio.Event()
+        original = breeze.BreezeTTS.stream
+
+        async def gated(tts, text):
+            await gate.wait()
+            async for pcm in original(tts, text):
+                yield pcm
+
+        with patch.object(breeze.BreezeTTS, "stream", gated):
+            async with asyncio.timeout(5), self.client.ws_connect("/api/turn?trace=1") as ws:
+                await ws.send_json({"mode":"text", "text":"测试并行"})
+                sent = 0
+                async for msg in ws:
+                    if msg.type == WSMsgType.BINARY:
+                        continue
+                    event = msg.json()
+                    if event.get("phase") == "sent":
+                        sent += 1
+                        if sent == 2:
+                            self.release.set()
+                    if event.get("phase") == "harness.done":
+                        gate.set()
+                    if event["type"] == "done":
+                        break
+                keys = list(event["times"])
+                self.assertLess(keys.index("talker.sent"), keys.index("harness.done"))
+                self.assertLess(keys.index("harness.done"), keys.index("pcm"))
+
     async def test_think_first_audio_before_harness_end(self):
         phases, reply, samples = [], "", 0
         timings = []
-        async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn?trace=1") as ws:
             await ws.send_json({"mode":"text", "text":"测试并行"})
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
@@ -281,6 +335,10 @@ class VoiceTest(AioHTTPTestCase):
                         self.fail(str(event))
                     if event["type"] == "done":
                         break
+        times = event["times"]
+        self.assertLess(list(times).index("pcm"), list(times).index("harness.done"))
+        self.assertNotIn("tts.reused", times)
+        self.assertFalse("talker.new" in times and "talker.reused" in times)
         self.assertEqual(phases, ["harness.start","talker.think","harness.done","talker.final"])
         self.assertEqual(timings, ["harness", "talker"])
         self.assertEqual(reply, "第一步，先验证声音。第二步，检查播放结果。")

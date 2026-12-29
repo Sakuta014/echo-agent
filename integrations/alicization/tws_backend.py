@@ -4,6 +4,7 @@ from time import monotonic
 from contextlib import aclosing
 from pathlib import Path
 
+from packages.diagnostics import model_role
 from packages.harness.agent import StreamingHarness
 from packages.talker.text import Talker
 
@@ -31,6 +32,7 @@ class CloudStreams:
 
     async def stream_think(self, ctx, **kwargs):
         await self.emit("tws", phase="harness.start")
+        model_role.set("harness")
         started = monotonic()
         async with aclosing(self.harness.formulate(ctx.messages[-1]["content"], ctx.messages[:-1])) as stream:
             async for delta in stream:
@@ -46,6 +48,7 @@ class CloudStreams:
             raise RuntimeError("仅支持 Think-First")
         await self.emit("tws", phase="talker."+kind)
         started = monotonic()
+        model_role.set("talker")
         response = self.talker.speak(ctx.messages[-1]["content"], thought, spoken, kind == "final", ctx.messages[:-1])
         async with aclosing(response) as stream:
             async for text in stream:

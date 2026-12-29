@@ -117,15 +117,76 @@ function show(p,text) {
   p.textContent = text
   $('log').scrollTop = $('log').scrollHeight
 }
+const traces = new Map()
+let selectedRound
+function showTimeline(round) {
+  selectedRound=round
+  const {times:m, mode:kind}=traces.get(round)
+  const duration=(start,end)=>Number.isFinite(m[end]-m[start]) ?
+    Math.round(m[end]-m[start])+' ms' : '—'
+  const connection=role=>role+'.reused' in m?'复用连接':role+'.new' in m?'新连接':''
+  const lines=[]
+  if (kind==='voice') lines.push('提交 → 最终转写  '+duration('submit','transcript'))
+  if (kind!=='preview') {
+    const talk='talker.think' in m?'talker.think':'talker.final'
+    for (const [role,start] of [['harness','harness.start'],['talker',talk]]) {
+      const sent=role+'.sent'
+      lines.push((role==='harness'?'Harness':'Talker')+'  '+connection(role)+
+        ' · 发出前 '+duration(start,sent)+' · 等首字 '+duration(sent,role+'.first'))
+    }
+    lines.push('要点首字 → Talker 调用  '+duration('harness.first',talk),
+      '回复首字 → 可朗读首段  '+duration('talker.first','reply'))
+  }
+  lines.push('TTS  '+('tts.reused' in m?'沿用会话':'')+' · 等待就绪 '+duration('tts','tts.start')+
+    ' · 开轮至发文 '+duration('tts.start','tts.text')+' · 发文至音频 '+duration('tts.text','pcm'))
+  const labels={'harness.start':'要点开始','harness.first':'要点首字','harness.done':'要点完成',
+    'talker.think':'分段调用','talker.final':'收尾调用','talker.first':'回复首字',reply:'首段',
+    transcript:'转写完成','tts.text':'合成发文',pcm:'音频首包'}
+  if (kind!=='voice') delete labels.transcript
+  const order=Object.keys(m).filter(k=>labels[k]).map(k=>labels[k]+' '+Math.round(m[k]))
+  $('timelineTitle').textContent='第 '+round+' 轮 · 服务端耗时'
+  $('timeline').textContent=lines.join('\n')+'\n'+order.join(' → ')
+}
+function recordTimes(t,times) {
+  const entry=traces.get(t.round)
+  entry.times=times
+  const keys=Object.keys(times)
+  const early=k=>k in times && (!('harness.done' in times) || keys.indexOf(k)<keys.indexOf('harness.done'))
+  let result='—'
+  if ('talker.think' in times || 'talker.final' in times) {
+    result=early('pcm')?'首包提前':early('reply')?'首段提前':
+      early('talker.sent')?'请求重叠':'talker.think' in times?'分段调用':'仅收尾'
+  }
+  entry.result=t.cells.tws.textContent=result
+  if (selectedRound===t.round) showTimeline(t.round)
+}
+$('export').onclick=()=>{
+  const rows=Array.from(traces.values(),({cells,...entry})=>({
+    ...entry, interrupted:cells.total.parentNode.classList.contains('cut'),
+    metrics:Object.fromEntries(Object.entries(cells).filter(([k])=>k!=='tws')
+      .map(([k,c])=>[k,c.textContent==='—'?null:Number(c.textContent)]))
+  }))
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(rows,null,2)],{type:'application/json'}))
+  link.download='echo-latency.json'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+}
 function startRow(t, round) {
   const row = $('rounds').insertRow(0)
   row.className='live'
-  row.insertCell().textContent=round
+  const select=document.createElement('button')
+  select.textContent=round
+  select.onclick=()=>{ showTimeline(round); $('breakdown').open=true }
+  row.insertCell().append(select)
   t.cells={}
-  for (const key of ['asr','harness','talker','tts','total']) {
+  for (const key of ['asr','harness','talker','tts','total','tws']) {
     t.cells[key]=row.insertCell()
     t.cells[key].textContent='—'
   }
+  t.round=round
+  traces.set(round,{round,mode,times:{},cells:t.cells})
+  showTimeline(round)
   $('rounds').closest('.scroll').scrollTop=0
 }
 function mark(t,key,ms) {
@@ -142,7 +203,7 @@ function endTurn(s, interrupted=false) {
   }
   const row=t.cells.total.parentNode
   row.className=interrupted?'cut':''
-  if (interrupted) row.cells[0].textContent+='*'
+  if (interrupted) row.cells[0].firstChild.textContent+='*'
   if (mode!=='voice' || !t.done) t.ws.close()
   for (const src of t.sources) src.stop()
   if (t.question && mode==='voice') {
@@ -241,6 +302,7 @@ function begin(s,text='') {
     if (s.turn!==t) return
     if (data instanceof ArrayBuffer) return play(s,t,data)
     const e=JSON.parse(data)
+    if (e.times) recordTimes(t,e.times)
     if ((e.type==='partial' || e.type==='transcript') && e.text.trim())
       mark(t,'asr',performance.now()-t.firstInput)
     switch(e.type) {
@@ -371,6 +433,9 @@ async function start() {
   tabs.forEach(tab=>tab.disabled=true)
   $('input').disabled=true
   $('log').replaceChildren()
+  traces.clear()
+  $('timelineTitle').textContent='等待首轮数据'
+  $('timeline').textContent=''
   $('rounds').replaceChildren()
   $('round').textContent=$('trace').textContent=$('metrics').textContent=''
   $('cancel').hidden=voice

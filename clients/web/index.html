@@ -43,6 +43,8 @@ p{white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0 15px;background:#f1f4
 #timing{margin:12px 0 0}
 #timing summary{font-weight:600;color:#303e78}
 #timing summary small{float:right;font-size:12px}
+#timing button{padding:2px 7px;font-size:12px;color:#3645ae}
+#timeline{white-space:pre-line;line-height:1.9}
 #timing .scroll{max-height:138px;overflow:auto;margin-top:8px;border-radius:10px;scrollbar-width:thin}
 #timing table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 #timing th,#timing td{padding:6px 5px;text-align:right;border-bottom:1px solid #edf0f8}
@@ -84,12 +86,15 @@ section{display:block}.panel{padding:17px}#visual>canvas{width:145px}#stage{gap:
 <summary>延迟调试 <small>每轮首次响应 · ms</small></summary>
 <div class="scroll">
 <table aria-label="每轮延迟（毫秒）">
-<thead><tr><th>轮次</th><th>ASR<br>首字</th><th>LLM<br>要点首字</th><th>LLM<br>回复首字</th><th>TTS<br>首包</th><th>提交至<br>首包</th></tr></thead>
+<thead><tr><th>轮次</th><th>ASR<br>首字</th><th>LLM<br>要点首字</th><th>LLM<br>回复首字</th><th>TTS<br>首包</th><th>提交至<br>首包</th><th>TWS</th></tr></thead>
 <tbody id="rounds"></tbody>
 </table>
 </div>
+<div class="bar"><small>点击轮次查看时间线</small><button id="export">导出耗时 JSON</button></div>
+<details id="breakdown" open><summary id="timelineTitle">等待首轮数据</summary><div id="timeline"></div></details>
 <details><summary>计时说明</summary>
-ASR 从浏览器发送首包录音到首次非空转写。两列 LLM 分别从服务端调用 Harness、Talker 到各自首个非空文本。TTS 从浏览器收到合成开始事件到收到首包音频。最后一列从提交录音或文字到收到首包音频。各阶段可能重叠，请勿相加。— 表示没有数据，* 表示中断。
+服务端时间线从收到 stop 或文字请求开始计时，单位 ms。首包提前、首段提前、请求重叠分别表示在 Harness 结束前，服务端已收到音频、已产生可朗读文本、或仅发出了 Talker 请求。仅收尾表示没有分段调用。分段调用表示已尝试分段但未确认请求重叠。导出不含对话内容。<br>
+ASR 从浏览器发送首包录音到首次非空转写。两列 LLM 分别从服务端调用 Harness、Talker 到各自首个非空文本。TTS 从浏览器收到合成开始事件到收到首包音频。提交至首包从提交录音或文字到收到首包音频。各阶段可能重叠，请勿相加。— 表示没有数据，* 表示中断。
 </details>
 </details>
 </div>
