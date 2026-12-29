@@ -324,20 +324,26 @@ class VoiceTest(AioHTTPTestCase):
                 self.assertEqual(size, 9600)
         self.assertEqual(len(self.connections), 1)
 
-    async def test_voice(self):
+    @patch("integrations.alicization.tws_backend.monotonic", side_effect=[10, 10.2, 10.6, 10.7, 11.1])
+    async def test_voice(self, clock):
         async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
             await ws.send_json({"mode":"voice"})
             self.assertEqual((await ws.receive_json())["type"], "asr")
             await ws.send_bytes(bytes(6400))
             self.assertEqual((await ws.receive_json())["text"], "你")
             await ws.send_str("stop")
-            packets, events = [], []
+            packets, events, timings = [], [], []
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
                     packets.append(len(msg.data))
                 else:
-                    if msg.json()["type"] != "tws": events.append(msg.json()["type"])
-            self.assertEqual(events, ["partial","transcript","llm","latency","latency","reply","tts","done"])
+                    event = msg.json()
+                    if event["type"] == "latency":
+                        timings.append((event["role"], event["ms"]))
+                    elif event["type"] != "tws":
+                        events.append(event["type"])
+            self.assertEqual(timings, [("harness", 200), ("harness_done", 600), ("talker_start", 700), ("talker", 400)])
+            self.assertEqual(events, ["partial","transcript","llm","reply","tts","done"])
             self.assertEqual(sum(packets), 9600)
             self.assertTrue(all(size % 2 == 0 for size in packets))
             self.assertEqual(self.log, [("asr",6400),("llm","你好"),("talker","简短问候。"),("tts","听到了。")])
@@ -499,7 +505,7 @@ class VoiceTest(AioHTTPTestCase):
                     if event["type"] == "done":
                         break
         self.assertEqual(phases, ["harness.start","talker.think","harness.done","talker.final"])
-        self.assertEqual(timings, ["harness", "talker"])
+        self.assertEqual(timings, ["harness", "talker_start", "talker", "harness_done"])
         self.assertEqual(reply, "第一步，先验证声音。第二步，检查播放结果。")
         self.assertIn(("prefix", "第一步，先验证声音。"), self.log)
         self.assertGreaterEqual(samples, 9600)

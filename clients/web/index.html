@@ -40,7 +40,7 @@ p{white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0 15px;background:#f1f4
 .user{text-align:right}
 .user p{background:#e9edff;color:#303eae;margin-left:auto;border-radius:16px 4px 16px 16px;text-align:left}
 #debug{border-top:1px solid #e5e9f3;padding-top:12px;display:grid;gap:4px;overflow-wrap:anywhere}
-#timing{margin:12px 0 0}
+#timing{grid-column:1/-1;min-width:0;margin:0 18px 18px;padding-top:12px;border-top:1px solid #e5e9f3}
 #timing summary{font-weight:600;color:#303e78}
 #timing summary small{float:right;font-size:12px}
 #timing .scroll{max-height:138px;overflow:auto;margin-top:8px;border-radius:10px;scrollbar-width:thin}
@@ -80,19 +80,19 @@ section{display:block}.panel{padding:17px}#visual>canvas{width:145px}#stage{gap:
 <div class="bar"><h2>对话记录</h2><small id="round"></small></div>
 <div id="log" role="log"></div>
 <div id="debug"><small id="trace">等待对话</small><small id="metrics"></small></div>
+</div>
 <details open id="timing">
-<summary>延迟调试 <small>每轮首次响应 · ms</small></summary>
+<summary>延迟调试 <small>每轮耗时 · ms</small></summary>
 <div class="scroll">
 <table aria-label="每轮延迟（毫秒）">
-<thead><tr><th>轮次</th><th>ASR<br>首字</th><th>LLM<br>要点首字</th><th>LLM<br>回复首字</th><th>TTS<br>首包</th><th>提交至<br>首包</th></tr></thead>
+<thead><tr><th>轮次</th><th>ASR<br>首字</th><th>Thinker<br>首字</th><th>Thinker<br>完成</th><th>Thinker 至<br>Talker 发起</th><th>Talker<br>提前量</th><th>Talker<br>首字</th><th>TTS<br>首包</th><th>提交至<br>首包</th></tr></thead>
 <tbody id="rounds"></tbody>
 </table>
 </div>
 <details><summary>计时说明</summary>
-ASR 从浏览器发送首包录音到首次非空转写。两列 LLM 分别从服务端调用 Harness、Talker 到各自首个非空文本。TTS 从浏览器收到合成开始事件到收到首包音频。最后一列从提交录音或文字到收到首包音频。各阶段可能重叠，请勿相加。— 表示没有数据，* 表示中断。
+ASR 从浏览器发送首包录音到首次非空转写。Thinker（Harness）和 Talker 首字分别从服务端发起各自调用计至首个非空文本。Thinker 完成和 Talker 首次发起均从发起 Thinker 开始计时，包含工具调用等待。Talker 提前量 = Thinker 完成耗时 − Talker 发起耗时。正值表示提前启动，负值表示要点完成后才启动。提前量不代表实际出声提速。TTS 从浏览器收到合成开始事件到收到首包音频。最后一列从提交录音或文字到收到首包音频。各阶段可能重叠，请勿相加。— 表示没有数据，* 表示中断。
 </details>
 </details>
-</div>
 </section>
 <details><summary id="summary">服务配置</summary><div id="providers"></div><small id="meta"></small></details>
 <footer>语音识别、对话与合成使用云端服务。建议佩戴耳机，减少外放回声造成的误打断。</footer>

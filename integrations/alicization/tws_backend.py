@@ -37,6 +37,7 @@ class CloudStreams:
         self.talker = Talker(http)
         self.emit = emit
         self.reported = set()
+        self.thinker_started = None
 
     async def first_text(self, role, started, text):
         if role not in self.reported and text.strip():
@@ -46,6 +47,7 @@ class CloudStreams:
     async def stream_think(self, ctx, **kwargs):
         await self.emit("tws", phase="harness.start")
         started = monotonic()
+        self.thinker_started = started
         run = self.harness.run(ctx.messages[-1]["content"], ctx.messages[:-1], system=self.prompt)
         async with aclosing(run) as stream:
             async for event in stream:
@@ -56,6 +58,7 @@ class CloudStreams:
                 delta = event.text
                 await self.first_text("harness", started, delta)
                 yield StreamPiece(reasoning=delta, reasoning_tokens=max(1, estimate_tokens(delta)))
+        await self.emit("latency", role="harness_done", ms=round((monotonic() - started) * 1000))
         await self.emit("tws", phase="harness.done")
         # No direct answer on F. An empty direct continuation forces the engine
         # through the final Talker path even for a one-word question.
@@ -65,15 +68,19 @@ class CloudStreams:
         if kind not in ("think", "final"):
             raise RuntimeError("仅支持 Think-First")
         await self.emit("tws", phase="talker."+kind)
-        started = monotonic()
         # Speculative text may still be discarded by the engine. Only stream
         # irrevocable final generation directly, through its spoken-text filters.
         pipeline = None
         if kind == "final":
             self.final_started = True
             pipeline = SpokenPipeline(lang=ctx.lang)
+        started = monotonic()
         response = self.talker.speak(ctx.messages[-1]["content"], thought, spoken, kind == "final", ctx.messages[:-1])
         async with aclosing(response) as stream:
+            if self.thinker_started is not None and "talker_start" not in self.reported:
+                self.reported.add("talker_start")
+                await self.emit("latency", role="talker_start",
+                                ms=round((started - self.thinker_started) * 1000))
             async for text in stream:
                 await self.first_text("talker", started, text)
                 if pipeline:

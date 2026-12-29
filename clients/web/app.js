@@ -122,7 +122,8 @@ function startRow(t, round) {
   row.className='live'
   row.insertCell().textContent=round
   t.cells={}
-  for (const key of ['asr','harness','talker','tts','total']) {
+  t.timings={}
+  for (const key of ['asr','harness','harness_done','talker_start','talker_lead','talker','tts','total']) {
     t.cells[key]=row.insertCell()
     t.cells[key].textContent='—'
   }
@@ -130,7 +131,15 @@ function startRow(t, round) {
 }
 function mark(t,key,ms) {
   const cell=t.cells[key]
-  if (cell?.textContent==='—' && Number.isFinite(ms)) cell.textContent=Math.round(ms)
+  if (!cell || key in t.timings || !Number.isFinite(ms)) return
+  t.timings[key]=Math.round(ms)
+  cell.textContent=t.timings[key]
+  if (key==='harness_done' || key==='talker_start') {
+    const {harness_done, talker_start}=t.timings
+    if (harness_done!=null && talker_start!=null) {
+      t.cells.talker_lead.textContent=harness_done-talker_start
+    }
+  }
 }
 function endTurn(s, interrupted=false) {
   const t = s.turn
