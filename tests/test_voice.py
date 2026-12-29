@@ -85,6 +85,7 @@ def doubles(log, release=None, connections=None):
             log.append(("history", role, body["messages"][1:-1]))
         text = body["messages"][-1]["content"]
         if role == "talker":
+            assert "tools" not in body
             payload = json.loads(text)
             log.append((role, payload["回答要点"]))
             if payload["问题"] == "测试追加":
@@ -101,6 +102,22 @@ def doubles(log, release=None, connections=None):
                 answer = "听到了。"
         else:
             log.append(("llm", text))
+            if text in ("北京几点", "截断工具"):
+                assert body["tools"][0]["function"]["name"] == "current_time"
+                chunks = [
+                    {"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                        "function": {"name": "current_time", "arguments": '{"timezone":"Asia/'}}]}},
+                    {"delta": {"tool_calls": [{"index": 0, "function": {"arguments": 'Shanghai"}'}}]}},
+                    {"delta": {}, "finish_reason": "tool_calls" if text == "北京几点" else "length"},
+                ]
+                data = "".join("data: " + json.dumps({"choices":[c]}) + "\n\n" for c in chunks)
+                return web.Response(content_type="text/event-stream", text=data+"data: [DONE]\n\n")
+            if body["messages"][-1]["role"] == "tool":
+                call = body["messages"][-2]["tool_calls"][0]
+                assert call["id"] == body["messages"][-1]["tool_call_id"] == "call_1"
+                assert json.loads(call["function"]["arguments"]) == {"timezone": "Asia/Shanghai"}
+                assert text.endswith("+08:00")
+                return web.Response(content_type="text/event-stream", text=sse("已查时间。")+"data: [DONE]\n\n")
             if text == "测试并行":
                 response = web.StreamResponse(headers={"Content-Type":"text/event-stream"})
                 await response.prepare(request)
@@ -165,6 +182,24 @@ class VoiceTest(AioHTTPTestCase):
             "NO_PROXY":"127.0.0.1,localhost",
         }, clear=True))
         return create_app()
+
+    async def test_streamed_clock_via_think_first(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json({"mode":"text", "text":"北京几点"})
+            events = [msg.json() async for msg in ws if msg.type == WSMsgType.TEXT]
+        self.assertEqual(events[-1]["type"], "done")
+        tools = [e for e in events if e["type"] == "tool"]
+        self.assertEqual([e["phase"] for e in tools], ["tool.start", "tool.end"])
+        self.assertNotIn("Shanghai", str(events))
+        self.assertIn(("talker", "已查时间。"), self.log)
+        self.assertIn(("tts", "听到了。"), self.log)
+
+    async def test_reject_truncated_call(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json({"mode":"text", "text":"截断工具"})
+            events = [msg.json() async for msg in ws if msg.type == WSMsgType.TEXT]
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertFalse(any(e["type"] == "tool" for e in events))
 
     async def test_disable_continuous(self):
         os.environ["ASR_CONTINUOUS"] = "0"

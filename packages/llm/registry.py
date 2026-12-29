@@ -36,9 +36,9 @@ def role_config(role):
     return endpoint, os.getenv(f"{role}_MODEL") or model, os.getenv(f"{role}_API_KEY") or key
 
 
-def stream_chat(http, role, messages, limit):
+def stream_chat(http, role, messages, limit, *, tools=()):
     base, model, key = role_config(role)
     if not base or not model or not key:
         raise ValueError(f"请检查 {role} 的服务地址、模型和密钥")
     _, provider = select(role, LLM, _infer(base))
-    return provider.stream(http, base, model, key, messages, limit)
+    return provider.stream(http, base, model, key, messages, limit, tools=tools)

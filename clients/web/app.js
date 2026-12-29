@@ -265,6 +265,11 @@ function begin(s,text='') {
       case 'latency': mark(t,e.role,e.ms); break
       case 'transcript': t.question=e.text; show(t.user,e.text); break
       case 'partial': show(t.user,e.text); break
+      case 'tool': {
+        const action={'tool.start':'调用','tool.end':'完成','tool.error':'失败'}[e.phase]
+        $('trace').textContent+=' · '+action+' '+e.name
+        break
+      }
       case 'tws': {
         if (!t.next && (e.phase==='harness.start' || e.phase.startsWith('talker.')))
           status(e.phase==='harness.start'?'正在连接要点模型':'正在连接回复模型')
