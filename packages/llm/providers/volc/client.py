@@ -3,6 +3,7 @@ import os
 
 BASE = "https://ark.cn-beijing.volces.com/api/v3"
 MODEL = "doubao-seed-2-2-turbo-261215"
+TALKER_MODEL = "doubao-seed-2-1-lite-260915"
 
 
 def api_key():

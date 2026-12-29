@@ -1,6 +1,6 @@
 # 三段式语音 MVP 交接
 
-当前采用 Think-First 双流。先运行 git submodule update --init vendor/Alicization。新链路通过模拟服务联调，仍待双流云端实测。下方原有实测数据来自单请求版本。
+当前采用 Think-First 双流。先运行 git submodule update --init vendor/Alicization。方舟 Harness 使用 Seed 2.2 Turbo，Talker 默认使用 Seed 2.1 Lite（可由 TALKER_MODEL 覆盖）。两次云端复测均通过，合成输入“请问中国的首都是哪里？”，均回答“中国的首都是北京。”。从发送 stop 到收到首包 PCM 分别为 4.84 秒和 2.57 秒，均包含 ASR 收尾、两路模型和 Breeze。短问题均在 harness.done 后进入 talker.final。
 
 ## 在云环境复测
 
@@ -9,7 +9,7 @@
 | 阶段 | 当前变量 | 已验证配置 |
 | --- | --- | --- |
 | 字节流式 ASR 2.0 | BYTE_PLUS | bigmodel_async，volc.seedasr.sauc.duration，16 kHz 单声道 PCM16LE |
-| 火山方舟 | byte_llm（小写） | https://ark.cn-beijing.volces.com/api/v3，doubao-seed-2-2-turbo-261215 |
+| 火山方舟 | byte_llm（小写） | https://ark.cn-beijing.volces.com/api/v3，Harness 用 doubao-seed-2-2-turbo-261215，Talker 用 doubao-seed-2-1-lite-260915 |
 | Breeze TTS 2 | TTS | breeze-tts-2，24 kHz 单声道 PCM16LE |
 
 ASR 优先读取 VOLC_API_KEY，再读取 BYTE_PLUS，最后尝试旧版 APP ID 和 Access Token。LLM_API_KEY 优先于 byte_llm。只有默认方舟地址会使用 byte_llm。切换供应商前请核对通用密钥与地址是否匹配。/api/config 只反映配置是否存在，无法验证鉴权与额度。
@@ -20,7 +20,7 @@ export WSS_PROXY="$HTTPS_PROXY"
 python -m scripts.smoke_voice
 ```
 
-第一条命令离线运行，12 项通过。最后一条会实际调用一次 ASR、多次 LLM 和 Breeze，可能计费。脚本在本机临时端口启动应用，先通过 preview 合成固定问题，再用 ffmpeg 重采样，每 200 ms 通过 /api/turn 的 voice 模式发送一包，最后发送 stop。脚本检查事件顺序、采样率和非空 PCM，语义需对照输出确认。音频只保留在内存中。
+第一条命令离线运行，17 项通过。最后一条会实际调用一次 ASR、多次 LLM 和 Breeze，可能计费。脚本在本机临时端口启动应用，先通过 preview 合成固定问题，再用 ffmpeg 重采样，每 200 ms 通过 /api/turn 的 voice 模式发送一包，最后发送 stop。脚本检查事件顺序、采样率和非空 PCM，语义需对照输出确认。音频只保留在内存中。
 
 ## 历史实测结果与边界（89855ec）
 

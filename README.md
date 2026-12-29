@@ -63,7 +63,7 @@ python -m server
 - `packages/llm/providers/` 包含 `volc/`、`deepseek/` 和 `openai_compatible/`。前两者复用后者的流式 HTTP 实现。Harness 和 Talker 可分别选择供应商和模型。
 - `packages/tts/providers/breeze/` 实现 Breeze 流式合成。
 
-- `packages/harness/agent.py` 生成公开要点，`packages/talker/text.py` 负责口语表达。两路分别调用 LLM，只读取可见的 content。默认复用同一个模型部署。可分别设置 HARNESS_PROVIDER、TALKER_PROVIDER（volc、deepseek 或 openai_compatible），以及各自的 _MODEL、_BASE_URL 和 _API_KEY。自定义地址需显式提供模型与密钥。不同端点之间不会自动转发原密钥。
+- `packages/harness/agent.py` 生成公开要点，`packages/talker/text.py` 负责口语表达。两路分别调用 LLM，只读取可见的 content。方舟默认由 Harness 使用 Seed 2.2 Turbo，Talker 使用 Seed 2.1 Lite（`doubao-seed-2-1-lite-260915`）。在方舟地址下，LLM_MODEL 不覆盖 Talker，需用 TALKER_MODEL 指定。可分别设置 HARNESS_PROVIDER、TALKER_PROVIDER（volc、deepseek 或 openai_compatible），以及各自的 _MODEL、_BASE_URL 和 _API_KEY。自定义地址需显式提供模型与密钥。不同端点之间不会自动转发原密钥。
 - `packages/runtime/coordinator.py` 编排会话，`runtime/tws/think_first.py` 并发生成和合成，`runtime/playback.py` 维护播放反馈。`integrations/alicization/tws_backend.py` 将两个云端流适配到上游引擎。长回答可能触发多次 Talker 与 TTS 请求，分别计费。
 - `server/app.py` 负责 HTTP 和 WebSocket。/api/turn 的 tws 事件提供阶段信息，reply 返回累计文本，tts 提供采样率，二进制为 PCM。浏览器回传 {"type":"playback","samples":已播放的累计采样数}。
 - `python -m unittest discover -s tests -v` 运行离线测试。并行测试暂停 Harness，直到客户端收到首包 PCM，再检查续说前缀。真实接口测试见 HANDOFF.md。

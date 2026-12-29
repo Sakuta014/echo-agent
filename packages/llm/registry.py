@@ -31,6 +31,8 @@ def role_config(role):
     if endpoint != base or (name and name != _infer(base)):
         key = provider.api_key() if endpoint == provider.BASE else None
         model = provider.MODEL
+    if role == "TALKER" and provider is volc and endpoint == volc.BASE:
+        model = volc.TALKER_MODEL
     return endpoint, os.getenv(f"{role}_MODEL") or model, os.getenv(f"{role}_API_KEY") or key
 
 

@@ -226,6 +226,10 @@ class VoiceTest(AioHTTPTestCase):
             self.assertEqual(volc.headers()["X-Api-Resource-Id"], "volc.seedasr.sauc.duration")
             info = await (await self.client.get("/api/config")).json()
             self.assertEqual(info["model"], ARK_MODEL)
+            self.assertEqual(info["talker"], "doubao-seed-2-1-lite-260915")
+            os.environ["TALKER_MODEL"] = "override"
+            self.assertEqual(role_config("TALKER")[1], "override")
+            self.assertEqual(role_config("HARNESS")[1], ARK_MODEL)
             self.assertEqual(info["ready"], {"asr": True, "llm": True, "tts": True})
             self.assertNotIn("fake-", str(info))
             del os.environ["byte_llm"]

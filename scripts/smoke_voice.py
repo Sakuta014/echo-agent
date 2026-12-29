@@ -66,7 +66,7 @@ async def main():
         config = await (await client.get("/api/config")).json()
         if not all(config["ready"].values()):
             raise RuntimeError(f'Missing credentials: {config["ready"]}')
-        print(config["asr"], config["model"], config["tts"])
+        print(config["asr"], config["model"], config["talker"], config["tts"])
         source = await turn(client)
         pcm = subprocess.check_output([
             "ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", "24000", "-i", "-",
