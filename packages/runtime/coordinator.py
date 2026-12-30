@@ -7,6 +7,7 @@ from packages.llm.providers.volc.client import BASE as ARK
 from packages.llm.providers.openai_compatible.client import progress
 from packages.tts.registry import make_tts
 from packages.runtime.tws.think_first import SynthesisError
+from integrations.alicization.tws_backend import overlap_decision
 
 
 def call_history(items):
@@ -24,6 +25,32 @@ def call_history(items):
     return messages
 
 
+async def recognize(http, queue, session, partial):
+    async def chunks():
+        while (chunk := await queue.get()) is not None:
+            yield chunk
+
+    # A second utterance may start before the first definite arrives. Queue
+    # its audio, never overwrite the shared continuous stream's callbacks.
+    async with session.asr_lock, asyncio.timeout(85):
+        asr = session.asr or make_asr(http)
+        return (await asr.recognize(chunks(), partial)).strip()
+
+
+async def overlap(ws, http, queue, session):
+    async def partial(text):
+        await ws.send_json(dict(type="overlap.partial", text=text, decision=overlap_decision(text)))
+
+    try:
+        text = await recognize(http, queue, session, partial)
+        if len(text) > 2000:
+            raise ValueError()
+        decision = overlap_decision(text)
+    except Exception:
+        text, decision = "", "error"
+    await ws.send_json(dict(type="overlap.final", text=text, decision=decision))
+
+
 async def turn(ws, http, start, queue, flow, session):
     stage = "input"
 
@@ -32,10 +59,6 @@ async def turn(ws, http, start, queue, flow, session):
 
     if session.trace:
         progress.set(lambda phase: emit("transport", phase=phase))
-
-    async def chunks():
-        while (chunk := await queue.get()) is not None:
-            yield chunk
 
     try:
         mode = start.get("mode")
@@ -49,9 +72,7 @@ async def turn(ws, http, start, queue, flow, session):
             session.synthesizer(http).warm()
             stage = "asr"
             await emit(stage)
-            asr = session.asr or make_asr(http)
-            async with asyncio.timeout(85):
-                text = (await asr.recognize(chunks(), lambda s: emit("partial", text=s))).strip()
+            text = await recognize(http, queue, session, lambda s: emit("partial", text=s))
         if not text or len(text) > 2000:
             raise ValueError("未识别到语音或输入超过 2000 字")
         await emit("transcript", text=text)
@@ -111,6 +132,7 @@ class CallSession:
         self.warming = []
         self.tts = None
         self.asr = None
+        self.asr_lock = asyncio.Lock()
 
     def preconnect(self, http):
         if not self.warming and role_config("HARNESS")[0] == ARK:

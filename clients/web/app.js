@@ -135,7 +135,7 @@ function choose(next) {
   $('mute').hidden = $('cancel').hidden = true
   $('go').className = ''
   $('go').textContent = {voice:'开始通话',text:'发送并朗读',preview:'合成并播放'}[mode]
-  $('hint').textContent = voice ? (config.continuous ? '持续识别已开启，静音时长也可能计费' : '停顿后自动回复，播放时说话可打断') : ''
+  $('hint').textContent = voice ? (config.continuous ? '持续识别已开启，静音时长也可能计费' : '停顿后自动回复，等待时可补充，播放时可插话') : ''
   status(voice ? '准备好了吗？' : '等待输入')
   draw()
 }
@@ -198,24 +198,27 @@ function mark(t,key,ms) {
     }
   }
 }
-function endTurn(s, interrupted=false) {
+function endTurn(s, interrupted=false, merged=false) {
   const t = s.turn
   if (!t) return
   s.turn = null
   if (mode==='voice') {
     $('cancel').hidden=true
-    $('hint').textContent='停顿后自动回复，播放时说话可打断'
+    $('hint').textContent='停顿后自动回复，等待时可补充，播放时可插话'
   }
   const row=t.cells.total.parentNode
   row.className=interrupted?'cut':''
   if (interrupted) row.cells[0].textContent+='*'
-  if (mode==='voice' && interrupted && !t.done && active===s && t.ws.readyState===1) {
+  const probing=!!s.probe
+  s.probe=null
+  if (probing && active===s) s.ctx.resume()
+  if (mode==='voice' && interrupted && (!t.done || probing) && active===s && t.ws.readyState===1) {
     // Ignore old PCM until the server has cancelled synthesis and drained this turn.
     t.ws.cancels = (t.ws.cancels || 0) + 1
     t.ws.send(JSON.stringify({type:'cancel'}))
   } else if (mode!=='voice' || !t.done) t.ws.close()
   for (const src of t.sources) src.stop()
-  if (t.question && mode==='voice') {
+  if (!merged && t.question && mode==='voice') {
     // Keep the question on interruption, never feed unplayed answers back.
     s.history.push([t.question, interrupted ? '' : t.answer.slice(0,2000)])
     while (s.history.length>6 || new Blob([JSON.stringify(s.history)]).size>12000) s.history.shift()
@@ -242,14 +245,14 @@ function listening(s) {
   status(s.muted ? '麦克风已静音' : '正在听')
 }
 function complete(s,t) {
-  if (s.turn!==t || !t.done || t.sources.size) return
+  if (s.turn!==t || s.probe || !t.done || t.sources.size) return
   endTurn(s)
   if (mode==='voice') listening(s)
   else finish(s,'播放完成')
 }
 function play(s,t,data) {
   if (!t.next) {
-    if (mode==='voice') $('hint').textContent='播放时说话可打断'
+    if (mode==='voice') $('hint').textContent='等待时可补充，播放时可插话'
     const now=performance.now()
     mark(t,'tts',now-t.synthesis)
     mark(t,'total',now-t.start)
@@ -290,8 +293,9 @@ function callSocket() {
   const path='/api/turn?persistent=1&trace=1'+(config.continuous?'&continuous=1':'')
   return new WebSocket(new URL(path,location.href.replace(/^http/,'ws')))
 }
-function begin(s,text='') {
-  endTurn(s,true)
+function begin(s,text='',merged=false) {
+  endTurn(s,true,merged)
+  const transcribed=mode==='voice' && !!text
   if (mode!=='voice') {
     s.socket=new WebSocket(new URL('/api/turn?trace=1',location.href.replace(/^http/,'ws')))
   } else if (!s.socket || s.socket.readyState>WebSocket.OPEN) {
@@ -299,7 +303,7 @@ function begin(s,text='') {
   }
   const ws=s.socket
   const t = s.turn = {ws,user:bubble('user'),sources:new Set(),played:0,start:performance.now(),
-    pending:[],packet:[],frames:0,sentPackets:0,quiet:0,recording:mode==='voice',answer:''}
+    pending:[],packet:[],frames:0,sentPackets:0,quiet:0,recording:mode==='voice' && !transcribed,question:text,answer:''}
   show(t.user,text || '…')
   $('round').textContent='第 '+(++s.round)+' 轮'
   startRow(t,s.round)
@@ -316,7 +320,7 @@ function begin(s,text='') {
   ws.onopen=()=>{
     if (s.turn!==t) return
     t.allowed=capabilities()
-    ws.send(JSON.stringify({mode,text,history:s.history,device_tools:t.allowed,inspect_prompts,serial,first_segment}))
+    ws.send(JSON.stringify({mode:transcribed?'text':mode,text,history:s.history,device_tools:t.allowed,inspect_prompts,serial,first_segment}))
     for (const data of t.pending) send(t,data)
     t.pending=[]
   }
@@ -332,6 +336,16 @@ function begin(s,text='') {
     if ((e.type==='partial' || e.type==='transcript') && e.text.trim())
       mark(t,'asr',performance.now()-t.firstInput)
     switch(e.type) {
+      case 'overlap.partial':
+        if (s.probe) {
+          if (e.text.trim()) s.probe.asr ??= performance.now()-s.probe.firstInput
+          if (e.decision==='speech' || e.decision==='stop') s.ctx.suspend()
+          status('正在听插话 · '+e.text)
+        }
+        break
+      case 'overlap.final':
+        if (s.probe) resolveOverlap(s,t,e)
+        break
       case 'transport':
         if (!t.next) status(e.phase==='sent'?'模型请求已发出，等待首字':'连接超时，正在重连')
         break
@@ -387,6 +401,12 @@ function begin(s,text='') {
       case 'tts': t.synthesis ??= performance.now(); t.rate=e.rate; status('正在合成语音'); break
       case 'done': t.done=true; complete(s,t); break
       case 'error':
+        if (s.probe && mode==='voice') {
+          t.done=true
+          t.failure=e.stage.toUpperCase()+' · '+e.message
+          status('上一轮未完成，正在听补充')
+          break
+        }
         if (mode==='voice' && e.stage==='asr' && e.message.includes('45000081')) {
           $('metrics').textContent='浏览器发送 '+t.sentPackets+' 包 · '+e.message
           show(t.user,'识别等包超时，请再说一次')
@@ -399,7 +419,7 @@ function begin(s,text='') {
         } else finish(s,e.stage.toUpperCase()+' · '+e.message)
     }
   }
-  ws.onclose=()=>{ if (s.turn===t && !t.done) finish(s,'连接已断开，请重试') }
+  ws.onclose=()=>{ if (s.turn===t && (!t.done || s.probe)) finish(s,'连接已断开，请重试') }
   return t
 }
 
@@ -411,12 +431,47 @@ function flush(t) {
   send(t,pcm.buffer)
   t.packet=[]
 }
+// The main request keeps running while this ASR-only utterance is classified.
+// Acknowledgements never reach the LLM or enter conversation history.
+function probeSpeech(s,t) {
+  const p=s.probe={ws:t.ws,packet:[],frames:0,sentPackets:0,quiet:0,recording:true,
+    pending:t.pending,waiting:s.beforeReply,buffer:[]}
+  if (p.waiting) s.ctx.suspend()
+  send(p,JSON.stringify({type:'overlap'}))
+  status(p.waiting?'正在听补充':'正在听插话')
+  return p
+}
+function resolveOverlap(s,t,e) {
+  const p=s.probe
+  if (p.recording) send(p,'stop') // ASR failed before local VAD finished.
+  s.probe=null
+  if (e.decision==='speech') {
+    const combined=p.waiting && t.question ? t.question+'\n'+e.text : ''
+    const merge=!!combined && combined.length<=2000
+    const next=begin(s,merge?combined:e.text,merge)
+    next.start=p.start
+    next.firstInput=p.firstInput
+    mark(next,'asr',p.asr)
+    $('metrics').textContent=merge?'已合并补充内容':'已打断并转入新问题'
+  } else if (e.decision==='stop') {
+    endTurn(s,true)
+    listening(s)
+    $('metrics').textContent='语音叫停'
+  } else {
+    $('metrics').textContent=e.decision==='backchannel'?'附和 · '+e.text+' · 继续回复':'插话未识别 · 继续回复'
+    status(t.next?'Echo 正在说话':'等待回复')
+    complete(s,t)
+    if (t.failure) $('metrics').textContent=t.failure
+  }
+  s.ctx.resume()
+  for (const [frame,probability] of p.buffer) capture(s,frame,probability)
+}
 function commit(t) {
   flush(t)
   t.recording=false
   t.start=performance.now()
   $('cancel').hidden=false
-  $('hint').textContent='等待回复中，点「打断」可重新说'
+  $('hint').textContent='等待时可继续补充，点「打断」可取消'
   send(t,'stop')
   status('正在转写')
 }
@@ -457,26 +512,26 @@ function capture(s,frame,probability) {
   const rms=Math.sqrt(energy/frame.length)/32768
   s.inputRms=rms
   s.level=Math.min(1,rms*14)
-  const t=s.turn
+  const t=s.probe || s.turn
+  if (s.probe && !t.recording) {
+    // Preserve another sentence spoken while the probe waits for ASR final.
+    if (t.buffer.length<1870) t.buffer.push([frame,probability])
+    return
+  }
   if (t?.recording) {
     append(t,frame)
     t.quiet=probability<.35 ? t.quiet+1 : 0
     if (t.quiet>=END_SILENCE_FRAMES || t.frames>=1870) commit(t)
     return
   }
-  // A submitted turn owns the call until playback starts or the user cancels.
-  if (t && !t.next) {
-    s.speechFrames=0
-    s.pre.length=0
-    return
-  }
-  // Keep the stronger interruption threshold between playback chunks too.
+  // Keep pre-roll even while waiting for ASR, tools, or the first PCM packet.
   s.pre.push(frame)
   if (s.pre.length>13) s.pre.shift()
   const playing=Boolean(t?.next)
   s.speechFrames=probability >= (playing ? .8 : .6) ? s.speechFrames+1 : 0
-  if (s.speechFrames<(playing?7:4)) return
-  const next=begin(s)
+  if (s.speechFrames===1) s.beforeReply=!!t && !playing
+  if (s.speechFrames<(playing && !s.beforeReply?7:4)) return
+  const next=t?probeSpeech(s,t):begin(s)
   for (const part of s.pre) append(next,part)
   if (!next.sentPackets && !next.pending.length) flush(next)
   s.pre=[]
@@ -536,7 +591,7 @@ async function start() {
     const connected=performance.now()
     s.timer=setInterval(()=>{
       const seconds=Math.floor((performance.now()-connected)/1000)
-      const t=s.turn
+      const t=s.probe || s.turn
       if (t?.recording) {
         const now=performance.now()
         $('metrics').textContent='已发送 '+t.sentPackets+' 包 · 待传 '+t.ws.bufferedAmount+' 字节'
@@ -546,7 +601,7 @@ async function start() {
           status(source+'中断，正在转写已录片段')
         }
       }
-      if (t && !t.recording && !t.next)
+      if (!s.probe && t && !t.recording && !t.next)
         $('metrics').textContent='已等待 '+((performance.now()-t.start)/1000).toFixed(1)+' 秒'
       $('clock').textContent=[Math.floor(seconds/60),seconds%60].map(n=>String(n).padStart(2,'0')).join(':')
     },1000)
@@ -563,7 +618,8 @@ $('mute').onclick=()=>{
   s.detector.postMessage({reset:true})
   $('vad').textContent=s.muted?'Silero · 已静音':'Silero · 监听中'
   $('mute').textContent=s.muted?'取消静音':'静音'
-  if (s.turn?.recording) commit(s.turn)
+  const recording=s.probe || s.turn
+  if (recording?.recording) commit(recording)
   if (!s.turn) listening(s)
 }
 $('go').onclick=()=>active?finish(active,'通话已结束'):start()

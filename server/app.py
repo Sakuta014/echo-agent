@@ -12,7 +12,7 @@ from packages.asr.registry import continuous_enabled, open_continuous, selected_
 from packages.llm.registry import role_config
 from packages.llm.providers.openai_compatible.client import transport_trace
 from packages.tts.registry import selected_tts
-from packages.runtime.coordinator import CallSession, turn
+from packages.runtime.coordinator import CallSession, overlap, turn
 from packages.runtime.tws.think_first import ThinkFirst
 
 WEB = Path(__file__).resolve().parents[1] / "clients" / "web"
@@ -74,8 +74,8 @@ async def voice(request):
     session = CallSession(request.query.get("persistent") == "1", request.query.get("trace") == "1")
     if session.persistent and request.query.get("continuous") == "1":
         session.asr = open_continuous(request.app[HTTP])
-    task = None
-    recording = False
+    task = probe = None
+    recording = None
     try:
         async for msg in ws:
             if msg.type == WSMsgType.TEXT and msg.data != "stop":
@@ -86,17 +86,26 @@ async def voice(request):
                     device.resolve(start)
                     continue
                 if start.get("type") == "cancel" and session.persistent:
-                    if task:
-                        task.cancel()
-                        await asyncio.gather(task, return_exceptions=True)
-                    task = None
-                    recording = False
+                    for pending in (probe, task):
+                        if pending:
+                            pending.cancel()
+                            await asyncio.gather(pending, return_exceptions=True)
+                    task = probe = None
+                    recording = None
                     await ws.send_json({"type": "cancelled"})
                     continue
-                if start.get("type") == "playback" and task and not recording:
+                if start.get("type") == "overlap" and session.persistent:
+                    if not task or recording or (probe and not probe.done()):
+                        raise ValueError()
+                    queue = asyncio.Queue(maxsize=400)
+                    size = 0
+                    recording = "overlap"
+                    probe = asyncio.create_task(overlap(ws, request.app[HTTP], queue, session))
+                    continue
+                if start.get("type") == "playback" and task and recording != "voice":
                     flow.feedback(start.get("samples"))
                     continue
-                if task and (not session.persistent or not task.done()):
+                if recording or (probe and not probe.done()) or (task and (not session.persistent or not task.done())):
                     raise ValueError()
                 queue = asyncio.Queue(maxsize=320)
                 flow = ThinkFirst(device.tools(start.get("device_tools", [])),
@@ -104,7 +113,7 @@ async def voice(request):
                                   inspect_prompts=start.get("inspect_prompts") is True,
                                   serial=start.get("serial") is True)
                 task = asyncio.create_task(turn(ws, request.app[HTTP], start, queue, flow, session))
-                recording = start.get("mode") == "voice"
+                recording = "voice" if start.get("mode") == "voice" else None
                 size = 0
             elif recording and msg.type == WSMsgType.BINARY:
                 size += len(msg.data)
@@ -113,16 +122,17 @@ async def voice(request):
                 queue.put_nowait(msg.data)
             elif recording and msg.type == WSMsgType.TEXT and msg.data == "stop":
                 queue.put_nowait(None)
-                recording = False
+                recording = None
             else:
                 raise ValueError()
     except (ValueError, TypeError, asyncio.QueueFull, TimeoutError):
         await ws.close(code=1008, message=b"invalid input")
     finally:
         try:
-            if task:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+            for pending in (probe, task):
+                if pending:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
         finally:
             # aiohttp may cancel the handler during the peer's close handshake.
             cleanup = asyncio.create_task(session.close())

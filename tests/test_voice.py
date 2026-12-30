@@ -65,7 +65,8 @@ def doubles(log, release=None, connections=None):
                     break
                 if code == 4:
                     continue
-                word = {1:"你好", 2:"再见", 3:"恢复", 5:"测试追加"}[code]
+                word = {1:"你好", 2:"再见", 3:"恢复", 5:"测试追加",
+                        6:"好的好的", 7:"上海", 8:"别说了"}[code]
                 segment = dict(text=word, end_time=position, definite=False)
                 await ws.send_bytes(result("", False, utterances=sentences+[segment]))
                 segment["definite"] = True
@@ -324,6 +325,42 @@ class VoiceTest(AioHTTPTestCase):
                 if msg.type == WSMsgType.TEXT and msg.json()["type"] == "done":
                     break
         self.assertEqual([t for k,t in self.log if k == "llm"], ["再见"])
+
+    def test_overlap_decisions(self):
+        from integrations.alicization.tws_backend import overlap_decision
+        for text in ("是。", "好的，好的。", "嗯嗯", "对对对", "是的", "我在听"):
+            self.assertEqual(overlap_decision(text), "backchannel", text)
+        for text in ("好的，改成上海", "是北京吗", "上海", "不是", "停，查上海", "是？", "停车场在哪"):
+            self.assertEqual(overlap_decision(text), "speech", text)
+        for text in ("停", "别说了", "算了"):
+            self.assertEqual(overlap_decision(text), "stop", text)
+
+    async def test_overlap_reuses_asr_and_does_not_run_another_model(self):
+        async with asyncio.timeout(6), self.client.ws_connect("/api/turn?persistent=1&continuous=1") as ws:
+            await ws.send_json({"mode":"voice"})
+            await ws.send_bytes(bytes([5])*5120)
+            await ws.send_str("stop")
+            for code, decision in [(6, "backchannel"), (7, "speech"), (8, "stop")]:
+                await ws.send_json({"type":"overlap"})
+                await ws.send_bytes(bytes([code])*5120)
+                await ws.send_str("stop")
+                async for msg in ws:
+                    if msg.type == WSMsgType.BINARY:
+                        await ws.send_json({"type":"playback", "samples":0})
+                        continue
+                    event = msg.json()
+                    self.assertNotIn(event["type"], ("error", "done"))
+                    if event["type"] == "overlap.final":
+                        self.assertEqual(event["decision"], decision)
+                        break
+                else:
+                    self.fail("missing overlap decision")
+            self.release.set()
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT and msg.json()["type"] == "done":
+                    break
+        self.assertEqual([x[1] for x in self.log if x[0] == "llm"], ["测试追加"])
+        self.assertEqual(sum(x[0] == "open" for x in self.log), 1)
 
     async def test_continuous_boundaries(self):
         async with asyncio.timeout(6), self.client.ws_connect("/api/turn?persistent=1&continuous=1") as ws:

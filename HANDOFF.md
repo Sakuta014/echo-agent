@@ -46,3 +46,9 @@ python -m scripts.smoke_voice
 方舟直接调用返回“方舟测试成功”。第二轮整链最终转写为“请问中国的首都是哪里？”，回答为“中国的首都是北京。”。两轮从发送 stop 到测试客户端收到首包分别为 4.25 秒、3.73 秒，回答音频分别为 2.48 秒、2.40 秒。两次均收到 done。耗时仅为当次观测。
 
 尚未用真实麦克风和扬声器验收。下一步在本机启动 python -m server，用 Chrome 打开 http://127.0.0.1:8000 ，检查录音授权、中间转写、结束发送、连续播放与取消。云端若卡在 ASR，先确认启动服务的进程已继承 WSS_PROXY，再检查资源 ID。方舟鉴权失败时检查独立的方舟密钥，不要复用 BYTE_PLUS 或打印凭据。
+
+## 等待期补充与播放中插话
+
+浏览器在持久 WebSocket 发送 `{"type":"overlap"}`、PCM、`stop`。服务端独立识别任务用会话锁复用连续 ASR，返回 `overlap.partial` 和 `overlap.final`。不会从中间文本启动模型。浏览器按起话时是否已有首包区分等待和播放，保留 ASR 定稿等待期间的后续帧。旧回复可在后台继续生成。确认新内容后，浏览器走现有取消协议并通过 text 模式提交已定稿文字，合并时排除重复历史。TWS 的 Thinker First 和 Talker First 调度不变。
+
+分类在 `integrations/alicization/tws_backend.py`，复用 Alicization 的中文附和词表和 detect_stop。附和要求整句匹配，避免把“上海”或“好的，换上海”吞掉。没有接入完整控制器、分类器或基于音调的判断。回归运行 `python -m unittest discover -s tests`。装有 Playwright 和 Chromium 时运行 `PYTHONPATH=. python tests/overlap_browser.py`，浏览器测试注入 VAD 帧与模拟上游，覆盖等待补充时旧音频到达、两次附和、改口、叫停。真实字节 ASR 另测通过同一连接上“你好”后等待期间识别“请查一下现在北京几点”。仍需真机外放和回声测试。

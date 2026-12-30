@@ -1,4 +1,5 @@
 """Alicization schedules F/A; Echo supplies independent cloud streams and playback feedback."""
+import re
 import sys
 from time import monotonic
 from contextlib import aclosing
@@ -18,6 +19,27 @@ if str(SOURCE) not in sys.path:
 from alicization.brain.tws import PlaybackMonitor, StreamPiece, TurnContext, TwsConfig, TwsTurnEngine
 from alicization.brain.tws.pace import estimate_tokens
 from alicization.brain.tws.spoken import SpokenPipeline
+from alicization.turn.overlap import LISTS_ZH, OVERLAP_STRIP_RE
+from alicization.turn.stop_intent import detect_stop
+
+
+# Match the whole utterance. The upstream short-utterance fallback would also
+# swallow two-character corrections like “上海” or a request after “好的”.
+_ACK = re.compile("(?:" + "|".join(map(re.escape, (*LISTS_ZH.aizuchi,
+                  "好的", "是的", "对的", "是啊", "对啊", "好啊", "行啊", "我在听", "你继续"))) + ")+")
+
+
+def overlap_decision(text):
+    norm = OVERLAP_STRIP_RE.sub("", text)
+    if not norm:
+        return "ignore"
+    stop = detect_stop(text)
+    if stop and stop.kind == "bare":
+        return "stop"
+    if len(norm) <= 8 and _ACK.fullmatch(norm) and not any(c in text for c in "？?"):
+        return "backchannel"
+    return "speech"
+
 
 
 NOTES = ("生成可公开的中文回答要点。首句直接给出准确结论，每个要点用完整短句，以句号结束。"
