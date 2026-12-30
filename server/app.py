@@ -100,6 +100,7 @@ async def voice(request):
                     raise ValueError()
                 queue = asyncio.Queue(maxsize=320)
                 flow = ThinkFirst(device.tools(start.get("device_tools", [])),
+                                  speak_first=start.get("first_segment") == "speak_first",
                                   inspect_prompts=start.get("inspect_prompts") is True,
                                   serial=start.get("serial") is True)
                 task = asyncio.create_task(turn(ws, request.app[HTTP], start, queue, flow, session))

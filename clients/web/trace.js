@@ -2,7 +2,7 @@
 export function renderTrace(trace, label) {
   const names = {
     thinker:'Thinker 请求', 'thinker.done':'Thinker 完成',
-    'talker.think':'Talker 分段', 'talker.final':'Talker 收尾',
+    'opener.skipped':'跳过非候选开场', 'talker.opener':'Talker 开场', 'talker.think':'Talker 分段', 'talker.final':'Talker 收尾',
     'tool.start':'调用工具', 'tool.end':'工具完成', 'tool.error':'工具失败',
     'segment.accepted':'采纳分段', 'tts.input':'TTS 读取首段', 'pcm.first':'服务端收到首包 PCM'
   }
@@ -18,11 +18,17 @@ export function renderTrace(trace, label) {
   const end=events.find(e=>e.phase==='thinker.done')
   const pcm=events.find(e=>e.phase==='pcm.first')
   const first=events.find(e=>e.phase.startsWith('talker.'))
-  const title=label+' · '+(trace.serial?'串行':'TWS')+' · '+events[0].messages.at(-1).content.slice(0,45)
+  const title=label+' · '+(trace.serial?'串行':trace.first_segment==='speak_first'?'Talker First':'Thinker First')+' · '+events[0].messages.at(-1).content.slice(0,45)
   node(box,'summary',title)
   if (end && first && pcm) {
     const gap=(a,b)=>a.ms<b.ms?'提前 '+(b.ms-a.ms):a.ms>b.ms?'晚 '+(a.ms-b.ms):'相差 0'
     node(box,'p','相对 Thinker 完成，Talker 启动'+gap(first,end)+' ms，PCM 首包'+gap(pcm,end)+' ms。')
+  }
+  if (!trace.live && first?.phase==='talker.opener') {
+    const next=events.find(e=>e.phase==='talker.think' || e.phase==='talker.final')
+    const accepted=events.find(e=>e.phase==='segment.accepted')
+    const used=accepted && (!next || events.indexOf(accepted)<events.indexOf(next))
+    node(box,'p',used?'开场已采纳　'+accepted.text:'开场未采纳')
   }
   for (const e of events) {
     const row=node(box,'div')

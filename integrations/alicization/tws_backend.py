@@ -7,7 +7,7 @@ from pathlib import Path
 from packages.harness.agent import Agent
 from packages.llm.agent_model import agent_model
 from packages.tools import server_tools, tools_enabled
-from packages.talker.text import Talker
+from packages.talker.text import OPENERS, Talker
 
 SOURCE = Path(__file__).resolve().parents[2] / "vendor/Alicization/src"
 if not (SOURCE / "alicization/brain/tws").is_dir():
@@ -81,8 +81,8 @@ class CloudStreams:
         yield StreamPiece(think_closed=True, finish_reason="stop")
 
     async def stream_speak(self, ctx, *, kind, thought, spoken, **kwargs):
-        if kind not in ("think", "final"):
-            raise RuntimeError("仅支持 Think-First")
+        if kind not in ("opener", "think", "final"):
+            raise ValueError("未知表达阶段")
         await self.emit("tws", phase="talker."+kind)
         # Speculative text may still be discarded by the engine. Only stream
         # irrevocable final generation directly, through its spoken-text filters.
@@ -91,14 +91,29 @@ class CloudStreams:
             self.final_started = True
             pipeline = SpokenPipeline(lang=ctx.lang)
         started = monotonic()
-        response = self.talker.speak(ctx.messages[-1]["content"], thought, spoken, kind == "final", ctx.messages[:-1])
+        response = self.talker.speak(
+            ctx.messages[-1]["content"], thought, spoken, kind == "final", ctx.messages[:-1],
+            opener_note=kwargs["prompt_note"] if kind == "opener" else None,
+        )
         async with aclosing(response) as stream:
             if self.thinker_started is not None and "talker_start" not in self.reported:
                 self.reported.add("talker_start")
                 await self.emit("latency", role="talker_start",
                                 ms=round((started - self.thinker_started) * 1000))
+            opening = ""
             async for text in stream:
                 await self.first_text("talker", started, text)
+                if kind == "opener":
+                    opening += text
+                    candidate = opening.strip()
+                    if candidate in OPENERS:
+                        yield StreamPiece(text=candidate, text_tokens=estimate_tokens(candidate))
+                        break
+                    if not any(option.startswith(candidate) for option in OPENERS):
+                        if self.trace:
+                            self.trace.add("opener.skipped")
+                        break
+                    continue
                 if pipeline:
                     await self.publish(pipeline.push(text))
                 yield StreamPiece(text=text, text_tokens=max(1, estimate_tokens(text)))

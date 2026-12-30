@@ -1,6 +1,6 @@
 # Echo Agent
 
-点击一次「开始通话」，授权麦克风后即可连续对话。停顿后，Harness 流式生成回答要点，Alicization 的 TwsTurnEngine 按 Think-First 策略调度独立的 Talker 请求，Breeze 在同一轮内持续接收文本并流式返回音频。浏览器通过 WebSocket 回传已播样本数。短回答也经过 Talker。长回答可在 Harness 完成前开口，具体取决于两路模型速度。支持时钟、搜索、天气、设备计算和个人记忆检索，未接入 VoxTurn 或 Realtime。
+点击一次「开始通话」，授权麦克风后即可连续对话。停顿后，Harness 流式生成回答要点，Alicization 的 TwsTurnEngine 默认按 Thinker First 策略调度独立的 Talker 请求，Breeze 在同一轮内持续接收文本并流式返回音频。浏览器通过 WebSocket 回传已播样本数。短回答也经过 Talker。长回答可在 Harness 完成前开口，具体取决于两路模型速度。支持时钟、搜索、天气、设备计算和个人记忆检索，未接入 VoxTurn 或 Realtime。
 
 云端实测记录与复测步骤见 [HANDOFF.md](HANDOFF.md)。
 
@@ -23,7 +23,7 @@ Breeze 在识别时提前连接，跨轮复用，每条回复使用独立的 tur
 - `packages/harness/agent.py` 参考 [Pi Agent Loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts) 用 Python 实现。调用方注入流式模型与工具。一次 run 使用独立消息列表，逐步执行模型请求、工具回填和后续请求，最多 6 步、12 次工具调用。最后一步不再执行新工具。跨轮仍沿用浏览器历史。
 - `packages/harness/tools.py` 只执行显式注册的工具，按顺序校验参数、执行并返回结果。每次限时 10 秒。具体工具位于 `packages/tools/`。Android 操作只在测试中模拟，目前未接入设备。
 - `packages/llm/agent_model.py` 转换消息协议。OpenAI 兼容适配器按 index 拼接工具参数，收到完整的 tool_calls 结束标识后才交给循环。普通文本保持流式传递，无需额外的模型路由请求。
-- `integrations/alicization/tws_backend.py` 将文本增量交给 Think-First。工具轨迹展示名称、阶段、执行位置和耗时。设备端只接收本次工具所需的参数。结果回填给 Harness 模型。Talker 无工具执行权限。模型可以转述结果，工具调用前输出的普通文本也会实时进入要点流。
+- `integrations/alicization/tws_backend.py` 将文本增量交给 Alicization。工具轨迹展示名称、阶段、执行位置和耗时。设备端只接收本次工具所需的参数。结果回填给 Harness 模型。Talker 无工具执行权限。模型可以转述结果，工具调用前输出的普通文本也会实时进入要点流。
 - 运行 `python -m unittest discover -s tests` 可离线验证多步调用、参数错误、取消、截断处理和语音链路。
 
 ## 桌面端与设备工具
@@ -135,6 +135,11 @@ PYTHONPATH=vendor/Alicization/src python -m unittest integrations.alicization.te
 
 ### 查看每轮模型输入并对照 TWS
 
+在「延迟调试 → 每轮首句」切换策略。语音和文字均在新一轮开始时读取设置，通话中可以切换。串行对照优先，勾选期间暂停并行开场。语音试听不调用模型。
+
+- **Thinker First**（默认，`first_segment=think_first`）等到可用要点后再发起表达。
+- **Talker First**（`first_segment=speak_first`）每轮并发发起 Thinker 和一次 Talker 开场。开场只看到历史和当前问题，回答要点为空。Talker 从 `packages/talker/text.py` 的中文候选句中选择，未匹配就跳过。若 Thinker 先完成，开场可能被取消。已采纳开场会传给后续 Talker 的「已说」。这可能增加一次计费请求，首包可能只有应答语。
+
 在「延迟调试」中勾选「逐轮提示词」，再发送文字或开始说话。打开每条请求的「查看完整 messages 和工具定义」。查天气时，先看第二次 Thinker 请求中的 tool 消息，再看 Talker 分段的「回答要点」和「已说」。生成结束后核对「采纳分段」「TTS 读取首段」和服务端首包的顺序。中途打断可能只留下输入。
 
-用同一段文字再测一次，勾选「串行对照（等 Thinker 完成）」后只走收尾表达。两项开关默认关闭，在下一轮生效。调试信息包含历史消息和工具数据，只发给当前连接，页面最多展示 12 轮。取消勾选会清空展示，请勿分享含隐私的截图或 WebSocket 记录。见[天气对照记录](docs/latency/2026-12-29.md#2026-12-30-天气工具与-tws-对照)。
+用同一段文字再测一次，勾选「串行对照（等 Thinker 完成）」后只走收尾表达。提示词与串行对照开关默认关闭，在下一轮生效。调试信息包含历史消息和工具数据，只发给当前连接，页面最多展示 12 轮。取消勾选会清空展示，请勿分享含隐私的截图或 WebSocket 记录。见[天气对照记录](docs/latency/2026-12-29.md#2026-12-30-天气工具与-tws-对照)。

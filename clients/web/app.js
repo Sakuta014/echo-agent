@@ -157,6 +157,13 @@ function show(p,text) {
   p.textContent = text
   $('log').scrollTop = $('log').scrollHeight
 }
+function updateStrategy() {
+  const serial=$('serial').checked
+  $('firstSegment').disabled=serial
+  $('strategy').textContent=serial?'串行':$('firstSegment').value==='speak_first'?'Talker First':'Thinker First'
+}
+$('serial').onchange=$('firstSegment').onchange=updateStrategy
+updateStrategy()
 let traceEpoch=0, textTraceCount=0
 $('clearTraces').onclick=()=>{
   traceEpoch++
@@ -298,16 +305,18 @@ function begin(s,text='') {
   startRow(t,s.round)
   const inspect_prompts=$('inspectPrompts').checked
   const serial=$('serial').checked
+  const first_segment=serial?'think_first':$('firstSegment').value
+  const opening=first_segment==='speak_first'
   const epoch=traceEpoch
-  if (serial && mode!=='preview') t.cells.total.parentNode.cells[0].append(' 串行')
+  if (mode!=='preview') t.cells.total.parentNode.cells[0].append(serial?' 串行':opening?' 先说':' 先想')
   $('metrics').textContent=''
-  $('trace').textContent=mode==='preview'?'语音试听':'Think-First'
+  $('trace').textContent=mode==='preview'?'语音试听':$('strategy').textContent
   status(t.recording?'正在听你说':'连接中…')
   ws.binaryType='arraybuffer'
   ws.onopen=()=>{
     if (s.turn!==t) return
     t.allowed=capabilities()
-    ws.send(JSON.stringify({mode,text,history:s.history,device_tools:t.allowed,inspect_prompts,serial}))
+    ws.send(JSON.stringify({mode,text,history:s.history,device_tools:t.allowed,inspect_prompts,serial,first_segment}))
     for (const data of t.pending) send(t,data)
     t.pending=[]
   }
@@ -332,7 +341,7 @@ function begin(s,text='') {
           const list=$('promptTraces')
           const live=e.type==='prompt_input'
           if (live) (t.inputs ||= []).push(e.event)
-          const snapshot=live?{serial,events:t.inputs,live}:e
+          const snapshot=live?{serial,first_segment,events:t.inputs,live}:e
           t.traceLabel ||= mode==='text'?'文字 · 第 '+(++textTraceCount)+' 次':'语音 · 第 '+s.round+' 轮'
           const box=renderTrace(snapshot,t.traceLabel)
           box.open=t.traceBox?.open ?? true
@@ -366,7 +375,7 @@ function begin(s,text='') {
       case 'tws': {
         if (!t.next && (e.phase==='harness.start' || e.phase.startsWith('talker.')))
           status(e.phase==='harness.start'?'正在连接要点模型':'正在连接回复模型')
-        const labels={'harness.start':'生成要点','talker.think':'分段表达','harness.done':'要点完成','talker.final':'收尾表达'}
+        const labels={'harness.start':'生成要点','talker.opener':'并行开场','talker.think':'分段表达','harness.done':'要点完成','talker.final':'收尾表达'}
         $('trace').textContent+=' · '+(labels[e.phase] || e.phase)
         break
       }

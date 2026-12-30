@@ -88,6 +88,10 @@ def doubles(log, release=None, connections=None):
             assert "tools" not in body
             payload = json.loads(text)
             log.append((role, payload["回答要点"]))
+            if not payload["回答要点"] and "思考刚开始" in body["messages"][0]["content"]:
+                text = "下雨了。" if payload["问题"] == "测试并行" else "我来听听你的想法。"
+                return web.Response(content_type="text/event-stream",
+                                    text=sse(text[:2])+sse(text[2:])+"data: [DONE]\n\n")
             if payload["问题"] == "测试追加":
                 response = web.StreamResponse(headers={"Content-Type":"text/event-stream"})
                 await response.prepare(request)
@@ -147,6 +151,8 @@ def doubles(log, release=None, connections=None):
                 await asyncio.wait_for(release.wait(), 6)
                 await response.write((sse("第二步是检查播放结果。")+"data: [DONE]\n\n").encode())
                 return response
+            if text == "你好" and ("opener_test", True) in log:
+                await asyncio.wait_for(release.wait(), 3)
             answer = "简短问候。"
         return web.Response(content_type="text/event-stream", text=sse(answer)+"data: [DONE]\n\n")
 
@@ -267,7 +273,7 @@ class VoiceTest(AioHTTPTestCase):
 
     async def test_serial_waits_for_all_notes(self):
         async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
-            await ws.send_json({"mode":"text", "text":"测试并行", "serial":True, "inspect_prompts":True})
+            await ws.send_json({"mode":"text", "text":"测试并行", "first_segment":"speak_first", "serial":True, "inspect_prompts":True})
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT:
                     continue
@@ -277,6 +283,7 @@ class VoiceTest(AioHTTPTestCase):
                 if event["type"] == "prompt_trace":
                     phases = [e["phase"] for e in event["events"]]
                     self.assertNotIn("talker.think", phases)
+                    self.assertNotIn("talker.opener", phases)
                     self.assertLess(phases.index("thinker.done"), phases.index("talker.final"))
                     return
             self.fail("missing prompt trace")
@@ -393,6 +400,60 @@ class VoiceTest(AioHTTPTestCase):
                         break
             self.assertEqual(msg.json()["stage"], "asr")
         self.assertEqual([t for k,t in self.log if k == "llm"], ["你好"])
+
+    async def test_unverified_opener_does_not_reach_tts(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json(dict(mode="text", text="测试并行", first_segment="speak_first",
+                                    inspect_prompts=True))
+            async for msg in ws:
+                if msg.type == WSMsgType.BINARY:
+                    self.release.set()
+                    continue
+                event = msg.json()
+                if event["type"] == "prompt_trace":
+                    self.assertIn("opener.skipped", [e["phase"] for e in event["events"]])
+                    self.assertNotIn("下雨", event["reply"])
+                    self.assertTrue(event["reply"].startswith("第一步"))
+                    return
+            self.fail("missing prompt trace")
+
+    async def test_opening_each_voice_turn_then_switch_back(self):
+        self.log.append(("opener_test", True))
+        history = []
+        async with asyncio.timeout(6), self.client.ws_connect("/api/turn?persistent=1") as ws:
+            for strategy in ("speak_first", "speak_first", "think_first"):
+                self.release.clear()
+                opening = strategy == "speak_first"
+                if not opening:
+                    self.release.set()
+                await ws.send_json(dict(mode="voice", history=history, inspect_prompts=True,
+                                        first_segment=strategy))
+                await ws.send_bytes(bytes(6400))
+                await ws.send_str("stop")
+                trace = None
+                async for msg in ws:
+                    if msg.type == WSMsgType.BINARY:
+                        self.release.set()
+                        continue
+                    event = msg.json()
+                    self.assertNotEqual(event["type"], "error")
+                    if event["type"] == "prompt_trace":
+                        trace = event
+                    if event["type"] == "done":
+                        break
+                self.assertEqual(trace["first_segment"], strategy)
+                events = trace["events"]
+                phases = [e["phase"] for e in events]
+                self.assertEqual(phases.count("talker.opener"), int(opening))
+                if opening:
+                    self.assertLess(phases.index("pcm.first"), phases.index("thinker.done"))
+                    messages = events[phases.index("talker.opener")]["messages"]
+                    self.assertEqual(len(messages), 2 + 2*len(history))
+                    self.assertEqual(json.loads(messages[-1]["content"])["回答要点"], "")
+                    final = events[phases.index("talker.final")]["messages"][-1]
+                    self.assertEqual(json.loads(final["content"])["已说"], "我来听听你的想法。")
+                    self.assertEqual(trace["reply"], "我来听听你的想法。听到了。")
+                history.append(["你好", trace["reply"]])
 
     async def test_persistent_call(self):
         async with asyncio.timeout(5), self.client.ws_connect("/api/turn?persistent=1") as ws:
