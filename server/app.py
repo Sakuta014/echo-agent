@@ -99,7 +99,9 @@ async def voice(request):
                 if task and (not session.persistent or not task.done()):
                     raise ValueError()
                 queue = asyncio.Queue(maxsize=320)
-                flow = ThinkFirst(device.tools(start.get("device_tools", [])))
+                flow = ThinkFirst(device.tools(start.get("device_tools", [])),
+                                  inspect_prompts=start.get("inspect_prompts") is True,
+                                  serial=start.get("serial") is True)
                 task = asyncio.create_task(turn(ws, request.app[HTTP], start, queue, flow, session))
                 recording = start.get("mode") == "voice"
                 size = 0
@@ -138,9 +140,9 @@ def create_app():
     async def page(request):
         return web.FileResponse(WEB / {"": "index.html", "loopback": "loopback.html",
                                        "mic.js": "mic.js", "app.js": "app.js",
-                                       "speech.js":"speech.js", "device.js":"device.js"}[request.path[1:]])
+                                       "speech.js":"speech.js", "device.js":"device.js", "trace.js":"trace.js"}[request.path[1:]])
 
-    for path in ("/", "/loopback", "/mic.js", "/app.js", "/speech.js", "/device.js"):
+    for path in ("/", "/loopback", "/mic.js", "/app.js", "/speech.js", "/device.js", "/trace.js"):
         app.router.add_get(path, page)
     if (WEB / "vad").is_dir():
         app.router.add_static("/vad/", WEB / "vad")

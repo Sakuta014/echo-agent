@@ -132,3 +132,9 @@ python3.12 -m venv .venv
 python -m pip install -r integrations/alicization/requirements-test.txt
 PYTHONPATH=vendor/Alicization/src python -m unittest integrations.alicization.test_backend -v
 ```
+
+### 查看每轮模型输入并对照 TWS
+
+在「延迟调试」中勾选「逐轮提示词」，再发送文字或开始说话。打开每条请求的「查看完整 messages 和工具定义」。查天气时，先看第二次 Thinker 请求中的 tool 消息，再看 Talker 分段的「回答要点」和「已说」。生成结束后核对「采纳分段」「TTS 读取首段」和服务端首包的顺序。中途打断可能只留下输入。
+
+用同一段文字再测一次，勾选「串行对照（等 Thinker 完成）」后只走收尾表达。两项开关默认关闭，在下一轮生效。调试信息包含历史消息和工具数据，只发给当前连接，页面最多展示 12 轮。取消勾选会清空展示，请勿分享含隐私的截图或 WebSocket 记录。见[天气对照记录](docs/latency/2026-12-29.md#2026-12-30-天气工具与-tws-对照)。

@@ -247,6 +247,40 @@ class VoiceTest(AioHTTPTestCase):
         self.assertIn(("talker", "已查时间。"), self.log)
         self.assertIn(("tts", "听到了。"), self.log)
 
+    async def test_prompt_inspection_includes_tool_result_only_in_thinker(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json({"mode":"text", "text":"北京几点", "history":[["你好","你好呀"]],
+                                "inspect_prompts":True, "serial":True})
+            events = [msg.json() async for msg in ws if msg.type == WSMsgType.TEXT]
+        self.assertNotIn("fake-llm", str(events))
+        inputs = [e["event"] for e in events if e["type"] == "prompt_input"]
+        self.assertEqual([e["phase"] for e in inputs], ["thinker", "thinker", "talker.final"])
+        self.assertEqual(inputs[1]["messages"][-1]["role"], "tool")
+        self.assertIn("Shanghai", str(inputs[1]))
+        self.assertNotIn("Shanghai", str(inputs[2]))
+        self.assertFalse(inputs[2]["tools"])
+        self.assertEqual(inputs[2]["messages"][2]["content"], "你好呀")
+        self.assertEqual(json.loads(inputs[2]["messages"][-1]["content"])["回答要点"], "已查时间。")
+        self.assertEqual(events[-2]["type"], "prompt_trace")
+        self.assertTrue(events[-2]["serial"])
+        self.assertEqual(events[-2]["reply"], "听到了。")
+
+    async def test_serial_waits_for_all_notes(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json({"mode":"text", "text":"测试并行", "serial":True, "inspect_prompts":True})
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                event = msg.json()
+                if event["type"] == "latency" and event["role"] == "harness":
+                    self.release.set()
+                if event["type"] == "prompt_trace":
+                    phases = [e["phase"] for e in event["events"]]
+                    self.assertNotIn("talker.think", phases)
+                    self.assertLess(phases.index("thinker.done"), phases.index("talker.final"))
+                    return
+            self.fail("missing prompt trace")
+
     async def test_reject_truncated_call(self):
         async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
             await ws.send_json({"mode":"text", "text":"截断工具"})
@@ -536,7 +570,8 @@ class VoiceTest(AioHTTPTestCase):
         phases, reply, samples = [], "", 0
         timings = []
         async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
-            await ws.send_json({"mode":"text", "text":"测试并行"})
+            await ws.send_json({"mode":"text", "text":"测试并行", "inspect_prompts":True})
+            trace = None
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
                     if not samples:
@@ -546,6 +581,8 @@ class VoiceTest(AioHTTPTestCase):
                     await ws.send_json({"type":"playback","samples":samples})
                 else:
                     event = msg.json()
+                    if event["type"] == "prompt_trace":
+                        trace = event["events"]
                     if event["type"] == "latency":
                         timings.append(event["role"])
                         self.assertGreaterEqual(event["ms"], 0)
@@ -559,6 +596,13 @@ class VoiceTest(AioHTTPTestCase):
                         break
         self.assertEqual(phases, ["harness.start","talker.think","harness.done","talker.final"])
         self.assertEqual(timings, ["harness", "talker_start", "talker", "harness_done"])
+        steps = [e["phase"] for e in trace]
+        self.assertLess(steps.index("pcm.first"), steps.index("thinker.done"))
+        self.assertIn("segment.accepted", steps)
+        early, final = [json.loads(e["messages"][-1]["content"]) for e in trace if e["phase"].startswith("talker.")]
+        self.assertEqual(early["回答要点"], "第一步是验证声音是否正常。")
+        self.assertIn("第二步", final["回答要点"])
+        self.assertEqual(final["已说"], "第一步，先验证声音。")
         self.assertEqual(reply, "第一步，先验证声音。第二步，检查播放结果。")
         self.assertIn(("prefix", "第一步，先验证声音。"), self.log)
         self.assertGreaterEqual(samples, 9600)

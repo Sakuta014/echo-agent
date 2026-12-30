@@ -76,6 +76,14 @@ body.compact .panel{padding:14px}
 body.compact #debug{margin:0;padding:0;border:0}
 body.compact #visual>canvas{width:144px}
 body.compact #stage{gap:4px}
+#traceOptions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px;margin:10px 0}
+#traceOptions button{font-size:12px;padding:5px 10px}
+.turnTrace{padding:10px;background:#f7f9ff;border-radius:10px;overflow-wrap:anywhere}
+.turnTrace p{margin:5px 0;white-space:pre-wrap}
+.traceRow{display:grid;grid-template-columns:74px minmax(0,1fr);padding:8px 0;border-top:1px solid #dfe5f3}
+.traceRow span{font-variant-numeric:tabular-nums;color:#526080}
+.traceRow strong{color:#303e78;margin-right:10px}
+.traceRow pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#243052}
 </style>
 <main>
 <header><div><svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="10" fill="#4654d9"/><path d="M6 14v4m5-9v14m5-18v22m5-17v12m5-8v4" stroke="white" stroke-width="2.4" stroke-linecap="round"/></svg>Echo</div>
@@ -99,12 +107,19 @@ body.compact #stage{gap:4px}
 </div>
 <details open id="timing">
 <summary>延迟调试 <small>每轮耗时 · ms</small></summary>
+<div id="traceOptions">
+<label><input type="checkbox" id="inspectPrompts" autocomplete="off"> 逐轮提示词</label>
+<label><input type="checkbox" id="serial" autocomplete="off"> 串行对照（等 Thinker 完成）</label>
+<button id="clearTraces">清空记录</button>
+</div>
+<small id="traceNotice" hidden>从下一轮开始，实时显示历史、工具回填和模型输入，生成结束后补全时间线，可能含私人信息。仅保留本页最近 12 轮，取消勾选即清空。</small>
 <div class="scroll">
 <table aria-label="每轮延迟（毫秒）">
 <thead><tr><th>轮次</th><th>ASR<br>首字</th><th>Thinker<br>首字</th><th>工具<br>累计</th><th>Thinker<br>完成</th><th>Thinker 至<br>Talker 发起</th><th>Talker<br>提前量</th><th>Talker<br>首字</th><th>TTS<br>首包</th><th>提交至<br>首包</th></tr></thead>
 <tbody id="rounds"></tbody>
 </table>
 </div>
+<div id="promptTraces"></div>
 <details><summary>计时说明</summary>
 ASR 从浏览器发送首包录音到首次非空转写。Thinker（Harness）和 Talker 首字分别从服务端发起各自调用计至首个非空文本。Thinker 完成和 Talker 首次发起均从发起 Thinker 开始计时，包含工具调用等待。Talker 提前量 = Thinker 完成耗时 − Talker 发起耗时。正值表示提前启动，负值表示要点完成后才启动。提前量不代表实际出声提速。工具累计为本轮工具执行等待时间之和，设备端含通信往返。TTS 从浏览器收到合成开始事件到收到首包音频。最后一列从提交录音或文字到收到首包音频。各阶段可能重叠，请勿相加。— 表示没有数据，* 表示中断。
 </details>

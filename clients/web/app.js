@@ -1,3 +1,4 @@
+import {renderTrace} from '/trace.js'
 import {deviceResult, readNotes, saveNotes} from '/device.js'
 const $ = id => document.getElementById(id)
 const tabs = [...document.querySelectorAll('nav button')]
@@ -156,6 +157,16 @@ function show(p,text) {
   p.textContent = text
   $('log').scrollTop = $('log').scrollHeight
 }
+let traceEpoch=0, textTraceCount=0
+$('clearTraces').onclick=()=>{
+  traceEpoch++
+  textTraceCount=0
+  $('promptTraces').replaceChildren()
+}
+$('inspectPrompts').onchange=()=>{
+  $('traceNotice').hidden=!$('inspectPrompts').checked
+  if ($('traceNotice').hidden) $('clearTraces').click()
+}
 function startRow(t, round) {
   const row = $('rounds').insertRow(0)
   row.className='live'
@@ -285,6 +296,10 @@ function begin(s,text='') {
   show(t.user,text || '…')
   $('round').textContent='第 '+(++s.round)+' 轮'
   startRow(t,s.round)
+  const inspect_prompts=$('inspectPrompts').checked
+  const serial=$('serial').checked
+  const epoch=traceEpoch
+  if (serial && mode!=='preview') t.cells.total.parentNode.cells[0].append(' 串行')
   $('metrics').textContent=''
   $('trace').textContent=mode==='preview'?'语音试听':'Think-First'
   status(t.recording?'正在听你说':'连接中…')
@@ -292,7 +307,7 @@ function begin(s,text='') {
   ws.onopen=()=>{
     if (s.turn!==t) return
     t.allowed=capabilities()
-    ws.send(JSON.stringify({mode,text,history:s.history,device_tools:t.allowed}))
+    ws.send(JSON.stringify({mode,text,history:s.history,device_tools:t.allowed,inspect_prompts,serial}))
     for (const data of t.pending) send(t,data)
     t.pending=[]
   }
@@ -311,6 +326,26 @@ function begin(s,text='') {
       case 'transport':
         if (!t.next) status(e.phase==='sent'?'模型请求已发出，等待首字':'连接超时，正在重连')
         break
+      case 'prompt_input':
+      case 'prompt_trace': {
+        if (inspect_prompts && epoch===traceEpoch && $('inspectPrompts').checked) {
+          const list=$('promptTraces')
+          const live=e.type==='prompt_input'
+          if (live) (t.inputs ||= []).push(e.event)
+          const snapshot=live?{serial,events:t.inputs,live}:e
+          t.traceLabel ||= mode==='text'?'文字 · 第 '+(++textTraceCount)+' 次':'语音 · 第 '+s.round+' 轮'
+          const box=renderTrace(snapshot,t.traceLabel)
+          box.open=t.traceBox?.open ?? true
+          if (t.traceBox) {
+            const expanded=[...t.traceBox.querySelectorAll('details')].map(el=>el.open)
+            box.querySelectorAll('details').forEach((el,i)=>el.open=!!expanded[i])
+            t.traceBox.replaceWith(box)
+          } else list.prepend(box)
+          t.traceBox=box
+          while (list.childElementCount>12) list.lastElementChild.remove()
+        }
+        break
+      }
       case 'latency': mark(t,e.role,e.ms); break
       case 'transcript': t.question=e.text; show(t.user,e.text); break
       case 'partial': show(t.user,e.text); break

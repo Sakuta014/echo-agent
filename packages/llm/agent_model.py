@@ -14,12 +14,13 @@ def encode(message):
                            for c in message["calls"]]}
 
 
-def agent_model(http):
+def agent_model(http, trace=None):
     async def stream(messages, tools):
         schemas = [{"type": "function", "function": {
             "name": t.name, "description": t.description, "parameters": t.parameters,
         }} for t in tools]
-        response = stream_chat(http, "HARNESS", [encode(m) for m in messages], 768, tools=schemas)
+        response = stream_chat(http, "HARNESS", [encode(m) for m in messages], 768,
+                               tools=schemas, trace=trace, stage='thinker')
         async with aclosing(response) as chunks:
             async for chunk in chunks:
                 yield chunk if isinstance(chunk, str) else ToolCall(**chunk)
