@@ -7,7 +7,7 @@ from packages.llm.providers.volc.client import BASE as ARK
 from packages.llm.providers.openai_compatible.client import progress
 from packages.tts.registry import make_tts
 from packages.runtime.tws.think_first import SynthesisError
-from integrations.alicization.tws_backend import overlap_decision
+from integrations.alicization.overlap import classify
 
 
 def call_history(items):
@@ -37,18 +37,19 @@ async def recognize(http, queue, session, partial):
         return (await asr.recognize(chunks(), partial)).strip()
 
 
-async def overlap(ws, http, queue, session):
+async def overlap(ws, http, queue, session, use_model):
     async def partial(text):
-        await ws.send_json(dict(type="overlap.partial", text=text, decision=overlap_decision(text)))
+        decision, _ = classify(text, sustained=True, use_model=use_model)
+        await ws.send_json(dict(type="overlap.partial", text=text, decision=decision))
 
     try:
         text = await recognize(http, queue, session, partial)
         if len(text) > 2000:
             raise ValueError()
-        decision = overlap_decision(text)
+        decision, judge = classify(text, use_model=use_model)
     except Exception:
-        text, decision = "", "error"
-    await ws.send_json(dict(type="overlap.final", text=text, decision=decision))
+        text, decision, judge = "", "error", None
+    await ws.send_json(dict(type="overlap.final", text=text, decision=decision, judge=judge))
 
 
 async def turn(ws, http, start, queue, flow, session):

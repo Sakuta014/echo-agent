@@ -33,7 +33,7 @@ class FakeTTS:
 class ASR:
     async def recognize(self, chunks, partial):
         pcm = b"".join([piece async for piece in chunks])
-        text = {1:"查天气", 2:"北京", 3:"好的好的", 4:"是", 5:"改成上海", 6:"停"}[pcm[0]]
+        text = {1:"查天气", 2:"北京", 3:"好的好的", 4:"是", 5:"改成上海", 6:"停", 7:"嗯我懂了"}[pcm[0]]
         await partial(text)
         await asyncio.sleep(.25 if text == "北京" else .05)
         return text
@@ -78,14 +78,22 @@ async def main():
             await page.wait_for_function("call.probe && !!call.turn.next && call.ctx.state==='suspended'")
             await page.wait_for_function("call.round===2 && !!call.turn.next")
             assert prompts[1] == ("查天气\n北京", []), prompts
-            for code in (3, 4):
+            assert await page.locator("#judgePanel").is_hidden()
+            await page.check("#inspectPrompts")
+            for code in (3, 4, 7):
                 await page.evaluate(f"say({code})")
                 await page.wait_for_function("!call.probe && call.ctx.state==='running'")
                 assert await page.evaluate("call.round===2 && call.turn.sources.size===1")
                 assert cancelled == ["查天气"]
+            log = await page.inner_text("#judgeEvents")
+            assert "V3EN zh" in log and "嗯我懂了" in log and "打断分数" in log, log
+            await page.select_option("#overlapJudge", "rules")
             await page.evaluate("say(5)")
             await page.wait_for_function("call.round===3 && !!call.turn.next")
             assert prompts[2] == ("改成上海", [{"role":"user","content":"查天气\n北京"}])
+            assert "纯规则" in await page.inner_text("#judgeEvents")
+            await page.uncheck("#inspectPrompts")
+            assert await page.locator("#judgeEvents div").count() == 0
             await page.evaluate("say(6)")
             await page.wait_for_function("!call.turn && !call.socket.cancels")
             assert len(prompts) == 3 and len(cancelled) == 3

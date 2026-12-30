@@ -51,4 +51,4 @@ python -m scripts.smoke_voice
 
 浏览器在持久 WebSocket 发送 `{"type":"overlap"}`、PCM、`stop`。服务端独立识别任务用会话锁复用连续 ASR，返回 `overlap.partial` 和 `overlap.final`。不会从中间文本启动模型。浏览器按起话时是否已有首包区分等待和播放，保留 ASR 定稿等待期间的后续帧。旧回复可在后台继续生成。确认新内容后，浏览器走现有取消协议并通过 text 模式提交已定稿文字，合并时排除重复历史。TWS 的 Thinker First 和 Talker First 调度不变。
 
-分类在 `integrations/alicization/tws_backend.py`，复用 Alicization 的中文附和词表和 detect_stop。附和要求整句匹配，避免把“上海”或“好的，换上海”吞掉。没有接入完整控制器、分类器或基于音调的判断。回归运行 `python -m unittest discover -s tests`。装有 Playwright 和 Chromium 时运行 `PYTHONPATH=. python tests/overlap_browser.py`，浏览器测试注入 VAD 帧与模拟上游，覆盖等待补充时旧音频到达、两次附和、改口、叫停。真实字节 ASR 另测通过同一连接上“你好”后等待期间识别“请查一下现在北京几点”。仍需真机外放和回声测试。
+分类在 `integrations/alicization/overlap.py`，默认加载一次内置 V3EN。纯 ASCII 且带字母的转写使用英文权重，其他使用中文。明确叫停、整句附和、短纠正和疑问等优先走规则，其余结合 OverlapJudge 与中文附和过滤。部分文本用 sustained=True，只有定稿能触发换轮。发送 overlap 时可指定 judge=rules。模型不读取前文或音调。使用 `PYTHONPATH=. python scripts/compare_overlap.py` 复测文本分类。回归运行 `python -m unittest discover -s tests`。装有 Playwright 和 Chromium 时运行 `PYTHONPATH=. python tests/overlap_browser.py`，浏览器测试注入 VAD 帧与模拟上游，覆盖等待补充时旧音频到达、两次附和、改口、叫停。真实字节 ASR 另测通过同一连接上“你好”后等待期间识别“请查一下现在北京几点”。仍需真机外放和回声测试。

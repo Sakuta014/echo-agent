@@ -327,13 +327,13 @@ class VoiceTest(AioHTTPTestCase):
         self.assertEqual([t for k,t in self.log if k == "llm"], ["再见"])
 
     def test_overlap_decisions(self):
-        from integrations.alicization.tws_backend import overlap_decision
+        from integrations.alicization.overlap import classify
         for text in ("是。", "好的，好的。", "嗯嗯", "对对对", "是的", "我在听"):
-            self.assertEqual(overlap_decision(text), "backchannel", text)
+            self.assertEqual(classify(text)[0], "backchannel", text)
         for text in ("好的，改成上海", "是北京吗", "上海", "不是", "停，查上海", "是？", "停车场在哪"):
-            self.assertEqual(overlap_decision(text), "speech", text)
+            self.assertEqual(classify(text)[0], "speech", text)
         for text in ("停", "别说了", "算了"):
-            self.assertEqual(overlap_decision(text), "stop", text)
+            self.assertEqual(classify(text)[0], "stop", text)
 
     async def test_overlap_reuses_asr_and_does_not_run_another_model(self):
         async with asyncio.timeout(6), self.client.ws_connect("/api/turn?persistent=1&continuous=1") as ws:

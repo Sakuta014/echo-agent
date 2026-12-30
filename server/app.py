@@ -100,7 +100,8 @@ async def voice(request):
                     queue = asyncio.Queue(maxsize=400)
                     size = 0
                     recording = "overlap"
-                    probe = asyncio.create_task(overlap(ws, request.app[HTTP], queue, session))
+                    use_model = start.get("judge") != "rules"
+                    probe = asyncio.create_task(overlap(ws, request.app[HTTP], queue, session, use_model))
                     continue
                 if start.get("type") == "playback" and task and recording != "voice":
                     flow.feedback(start.get("samples"))

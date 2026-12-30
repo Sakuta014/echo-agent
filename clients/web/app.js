@@ -169,6 +169,8 @@ $('clearTraces').onclick=()=>{
   traceEpoch++
   textTraceCount=0
   $('promptTraces').replaceChildren()
+  $('judgeEvents').replaceChildren()
+  $('judgePanel').hidden=true
 }
 $('inspectPrompts').onchange=()=>{
   $('traceNotice').hidden=!$('inspectPrompts').checked
@@ -435,11 +437,30 @@ function flush(t) {
 // Acknowledgements never reach the LLM or enter conversation history.
 function probeSpeech(s,t) {
   const p=s.probe={ws:t.ws,packet:[],frames:0,sentPackets:0,quiet:0,recording:true,
-    pending:t.pending,waiting:s.beforeReply,buffer:[]}
+    pending:t.pending,waiting:s.beforeReply,buffer:[],epoch:traceEpoch,inspect:$('inspectPrompts').checked}
   if (p.waiting) s.ctx.suspend()
-  send(p,JSON.stringify({type:'overlap'}))
+  send(p,JSON.stringify({type:'overlap',judge:$('overlapJudge').value}))
   status(p.waiting?'正在听补充':'正在听插话')
   return p
+}
+function logOverlap(p,e,action) {
+  if (!p.inspect || p.epoch!==traceEpoch || !$('inspectPrompts').checked) return
+  const j=e.judge
+  const parts=[p.waiting?'等待期':'播放期',e.text || '无转写']
+  if (j) {
+    if (j.mode==='v3en') {
+      parts.push('V3EN '+j.lang,'打断分数 '+j.score.toFixed(4),'阈值 '+j.threshold.toFixed(4),
+        '判定依据 '+(j.source==='judge'?'分类器与过滤条件':'优先规则'))
+    } else parts.push(j.mode==='fallback'?'模型不可用，回退规则':'纯规则')
+    parts.push('判断 '+j.ms+' ms')
+  }
+  parts.push(action)
+  const row=document.createElement('div')
+  row.textContent=parts.join(' · ')
+  const list=$('judgeEvents')
+  list.prepend(row)
+  while (list.childElementCount>12) list.lastElementChild.remove()
+  $('judgePanel').hidden=false
 }
 function resolveOverlap(s,t,e) {
   const p=s.probe
@@ -463,6 +484,7 @@ function resolveOverlap(s,t,e) {
     complete(s,t)
     if (t.failure) $('metrics').textContent=t.failure
   }
+  logOverlap(p,e,$('metrics').textContent)
   s.ctx.resume()
   for (const [frame,probability] of p.buffer) capture(s,frame,probability)
 }
