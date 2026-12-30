@@ -12,15 +12,20 @@ from packages.asr.registry import continuous_enabled, open_continuous, selected_
 from packages.llm.registry import role_config
 from packages.llm.providers.openai_compatible.client import transport_trace
 from packages.tts.registry import selected_tts
-from packages.runtime.coordinator import CallSession, overlap, turn
+from packages.runtime import smart_turn
+from packages.runtime.coordinator import AudioInput, CallSession, overlap, turn
 from packages.runtime.tws.think_first import ThinkFirst
 
 WEB = Path(__file__).resolve().parents[1] / "clients" / "web"
 LIMIT = 2 * 1024 * 1024
+SMART = web.AppKey("smart_turn", smart_turn.SmartTurn)
 HTTP = web.AppKey("http", aiohttp.ClientSession)
 
 
 async def clients(app):
+    model = await asyncio.to_thread(smart_turn.load)
+    if model is not None:
+        app[SMART] = model
     async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(keepalive_timeout=90),
                                      trace_configs=[transport_trace()], trust_env=True,
                                      timeout=aiohttp.ClientTimeout(total=60, connect=10)) as http:
@@ -56,7 +61,7 @@ async def config(request):
     return web.json_response({
         "tools_enabled": tools_enabled(),
         "server_tools": [tool.name for tool in server_tools(request.app[HTTP])],
-        "continuous": continuous_enabled(), "asr": asr_name, "tts": tts_name, "voice": tts.voice_id(),
+        "smart_turn": SMART in request.app, "continuous": continuous_enabled(), "asr": asr_name, "tts": tts_name, "voice": tts.voice_id(),
         "model": model, "talker": talker, "strategy": "think_first",
         "tts_error": tts.configuration_error() if tts_name == "breeze" else None,
         "ready": {
@@ -67,6 +72,20 @@ async def config(request):
     })
 
 
+async def score_endpoint(ws, model, check_id, pcm):
+    try:
+        score = await asyncio.to_thread(model.score, pcm)
+        if not 0 <= score <= 1:
+            score = None
+    except Exception:
+        score = None
+    if not ws.closed:
+        try:
+            await ws.send_json(dict(type="endpoint.score", id=check_id, score=score))
+        except ConnectionError:
+            pass
+
+
 async def voice(request):
     ws = web.WebSocketResponse(max_msg_size=16384, heartbeat=20)
     await ws.prepare(request)
@@ -74,7 +93,8 @@ async def voice(request):
     session = CallSession(request.query.get("persistent") == "1", request.query.get("trace") == "1")
     if session.persistent and request.query.get("continuous") == "1":
         session.asr = open_continuous(request.app[HTTP])
-    task = probe = None
+    task = probe = scoring = None
+    audio = bytearray()
     recording = None
     try:
         async for msg in ws:
@@ -82,6 +102,25 @@ async def voice(request):
                 start = json.loads(msg.data)
                 if not isinstance(start, dict):
                     raise ValueError()
+                if start.get("type") == "endpoint.check" and recording == "voice":
+                    check_id = start.get("id")
+                    if type(check_id) is not int:
+                        raise ValueError()
+                    if SMART in request.app and audio and (not scoring or scoring.done()):
+                        scoring = asyncio.create_task(score_endpoint(
+                            ws, request.app[SMART], check_id, bytes(audio)))
+                    else:
+                        await ws.send_json(dict(type="endpoint.score", id=check_id, score=None))
+                    continue
+                if start.get("type") == "endpoint.stop" and recording == "voice":
+                    trailing = start.get("silence_ms")
+                    if type(trailing) is not int or not 0 <= trailing <= min(1024, size // 32):
+                        raise ValueError()
+                    queue.trailing_ms = trailing
+                    queue.put_nowait(None)
+                    recording = None
+                    audio.clear()
+                    continue
                 if start.get("type") == "device.result":
                     device.resolve(start)
                     continue
@@ -90,6 +129,7 @@ async def voice(request):
                         if pending:
                             pending.cancel()
                             await asyncio.gather(pending, return_exceptions=True)
+                    audio.clear()
                     task = probe = None
                     recording = None
                     await ws.send_json({"type": "cancelled"})
@@ -97,7 +137,7 @@ async def voice(request):
                 if start.get("type") == "overlap" and session.persistent:
                     if not task or recording or (probe and not probe.done()):
                         raise ValueError()
-                    queue = asyncio.Queue(maxsize=400)
+                    queue = AudioInput(maxsize=400)
                     size = 0
                     recording = "overlap"
                     use_model = start.get("judge") != "rules"
@@ -108,7 +148,8 @@ async def voice(request):
                     continue
                 if recording or (probe and not probe.done()) or (task and (not session.persistent or not task.done())):
                     raise ValueError()
-                queue = asyncio.Queue(maxsize=320)
+                queue = AudioInput(maxsize=400)
+                audio.clear()
                 flow = ThinkFirst(device.tools(start.get("device_tools", [])),
                                   speak_first=start.get("first_segment") == "speak_first",
                                   inspect_prompts=start.get("inspect_prompts") is True,
@@ -120,8 +161,12 @@ async def voice(request):
                 size += len(msg.data)
                 if size > 60 * 32000 or size % 2:
                     raise ValueError()
+                if recording == "voice" and SMART in request.app:
+                    audio.extend(msg.data)
+                    del audio[:-smart_turn.WINDOW * 2]
                 queue.put_nowait(msg.data)
             elif recording and msg.type == WSMsgType.TEXT and msg.data == "stop":
+                audio.clear()
                 queue.put_nowait(None)
                 recording = None
             else:
@@ -130,7 +175,7 @@ async def voice(request):
         await ws.close(code=1008, message=b"invalid input")
     finally:
         try:
-            for pending in (probe, task):
+            for pending in (scoring, probe, task):
                 if pending:
                     pending.cancel()
                     await asyncio.gather(pending, return_exceptions=True)
@@ -151,10 +196,10 @@ def create_app():
 
     async def page(request):
         return web.FileResponse(WEB / {"": "index.html", "loopback": "loopback.html",
-                                       "mic.js": "mic.js", "app.js": "app.js",
+                                       "endpoint.js":"endpoint.js", "mic.js": "mic.js", "app.js": "app.js",
                                        "speech.js":"speech.js", "device.js":"device.js", "trace.js":"trace.js"}[request.path[1:]])
 
-    for path in ("/", "/loopback", "/mic.js", "/app.js", "/speech.js", "/device.js", "/trace.js"):
+    for path in ("/", "/loopback", "/endpoint.js", "/mic.js", "/app.js", "/speech.js", "/device.js", "/trace.js"):
         app.router.add_get(path, page)
     if (WEB / "vad").is_dir():
         app.router.add_static("/vad/", WEB / "vad")

@@ -85,12 +85,12 @@ class ContinuousASR:
                 task.result()
                 raise ConnectionError("ASR stream ended")
 
-    async def _settle(self, end):
+    async def _settle(self, speech_end):
         # The last confirmed sentence may already have arrived before stop.
-        # Require coverage up to the local speech boundary (512 ms trailing VAD).
+        # Require coverage up to the last voiced frame, even after a short Smart Turn pause.
         seg = self.segments
         async with asyncio.timeout(SETTLE_TIMEOUT):
-            while not (seg.final and seg.duration >= end - 512):
+            while not (seg.final and seg.duration >= speech_end):
                 changed = asyncio.create_task(seg.changed.wait())
                 try:
                     await asyncio.wait([changed, self.reader, self.idle],
@@ -123,7 +123,7 @@ class ContinuousASR:
                     end = self.position // 32
                     self.recording = False
                     try:
-                        return await self._settle(end)
+                        return await self._settle(end - getattr(chunks, "trailing_ms", 512))
                     except TimeoutError:
                         # No confirmed boundary. Never let a late sentence leak
                         # into the next turn or submit a partial transcript.

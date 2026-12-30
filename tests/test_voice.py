@@ -210,6 +210,8 @@ class VoiceTest(AioHTTPTestCase):
             "LLM_MODEL":"harness", "TALKER_MODEL":"talker", "LLM_BASE_URL":str(remote.make_url("/")), "ASR_PROVIDER":"volc", "TTS_PROVIDER":"breeze",
             "NO_PROXY":"127.0.0.1,localhost",
         }, clear=True))
+        self.smart = self.enterContext(patch("server.app.smart_turn.load")).return_value
+        self.smart.score.return_value = .2
         return create_app()
 
     async def test_offline_mixed_tools(self):
@@ -361,6 +363,27 @@ class VoiceTest(AioHTTPTestCase):
                     break
         self.assertEqual([x[1] for x in self.log if x[0] == "llm"], ["测试追加"])
         self.assertEqual(sum(x[0] == "open" for x in self.log), 1)
+
+    async def test_smart_turn_checks_do_not_submit_or_consume_asr(self):
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn?persistent=1&continuous=1") as ws:
+            await ws.send_json({"mode":"voice"})
+            await ws.send_bytes(bytes([1])*5120)
+            await ws.send_json({"type":"endpoint.check","id":11})
+            while True:
+                msg = await ws.receive_json()
+                self.assertNotIn(msg["type"], ("transcript", "llm", "error"))
+                if msg["type"] == "endpoint.score":
+                    self.assertEqual(msg["id"], 11)
+                    self.assertEqual(msg["score"], .2)
+                    break
+            await ws.send_bytes(bytes([2])*5120)
+            await ws.send_json({"type":"endpoint.stop","silence_ms":128})
+            while True:
+                msg = await ws.receive_json()
+                if msg["type"] == "transcript":
+                    self.assertEqual(msg["text"], "你好再见")
+                    break
+                self.assertNotEqual(msg["type"], "error")
 
     async def test_continuous_boundaries(self):
         async with asyncio.timeout(6), self.client.ws_connect("/api/turn?persistent=1&continuous=1") as ws:

@@ -25,16 +25,31 @@ def call_history(items):
     return messages
 
 
-async def recognize(http, queue, session, partial):
-    async def chunks():
-        while (chunk := await queue.get()) is not None:
-            yield chunk
+class AudioInput(asyncio.Queue):
+    # Legacy clients send "stop" after exactly 16 silent frames.
+    trailing_ms = 512
+    exhausted = False
 
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        # A continuous ASR reconnect can iterate again after the stop marker.
+        if self.exhausted:
+            raise StopAsyncIteration
+        chunk = await self.get()
+        if chunk is None:
+            self.exhausted = True
+            raise StopAsyncIteration
+        return chunk
+
+
+async def recognize(http, queue, session, partial):
     # A second utterance may start before the first definite arrives. Queue
     # its audio, never overwrite the shared continuous stream's callbacks.
     async with session.asr_lock, asyncio.timeout(85):
         asr = session.asr or make_asr(http)
-        return (await asr.recognize(chunks(), partial)).strip()
+        return (await asr.recognize(queue, partial)).strip()
 
 
 async def overlap(ws, http, queue, session, use_model):

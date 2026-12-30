@@ -8,3 +8,4 @@ recordings/
 node_modules/
 clients/web/vad/
 .DS_Store
+/models/smart-turn-v3.2-cpu.onnx

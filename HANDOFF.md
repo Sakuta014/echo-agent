@@ -4,7 +4,7 @@
 
 ## 通话级 ASR
 
-浏览器默认在麦克风授权后请求 `/api/turn?persistent=1&continuous=1`。本地 VAD 512 ms 控制轮次提交，服务端 end_window_size=500 和二遍识别控制分句定稿。全量结果按本轮音频起点过滤，使用分句结束时间去重。播放时打断只取消回复，录音时取消则重置 ASR。静音和播放期间由 Echo 发送零值 PCM，可能持续计费。设置 ASR_CONTINUOUS=0 重启并刷新可回退。未验证数小时通话的服务时限和账单。
+浏览器默认在麦克风授权后请求 `/api/turn?persistent=1&continuous=1`。Silero 默认在静音 512 ms 提交，支持切换 Smart Turn V3.2，服务端 end_window_size=500 和二遍识别控制分句定稿。全量结果按本轮音频起点过滤，使用分句结束时间去重。播放时打断只取消回复，录音时取消则重置 ASR。静音和播放期间由 Echo 发送零值 PCM，可能持续计费。设置 ASR_CONTINUOUS=0 重启并刷新可回退。未验证数小时通话的服务时限和账单。
 
 在云环境执行 `WSS_PROXY="$HTTPS_PROXY" python -m scripts.compare_asr`。脚本调用 Breeze 合成两段语音，再分别使用独立连接和提前 2.5 秒启动的长连接重放，会计费。一次样本如下，单位为毫秒。
 
@@ -52,3 +52,9 @@ python -m scripts.smoke_voice
 浏览器在持久 WebSocket 发送 `{"type":"overlap"}`、PCM、`stop`。服务端独立识别任务用会话锁复用连续 ASR，返回 `overlap.partial` 和 `overlap.final`。不会从中间文本启动模型。浏览器按起话时是否已有首包区分等待和播放，保留 ASR 定稿等待期间的后续帧。旧回复可在后台继续生成。确认新内容后，浏览器走现有取消协议并通过 text 模式提交已定稿文字，合并时排除重复历史。TWS 的 Thinker First 和 Talker First 调度不变。
 
 分类在 `integrations/alicization/overlap.py`，默认加载一次内置 V3EN。纯 ASCII 且带字母的转写使用英文权重，其他使用中文。明确叫停、整句附和、短纠正和疑问等优先走规则，其余结合 OverlapJudge 与中文附和过滤。部分文本用 sustained=True，只有定稿能触发换轮。发送 overlap 时可指定 judge=rules。模型不读取前文或音调。使用 `PYTHONPATH=. python scripts/compare_overlap.py` 复测文本分类。回归运行 `python -m unittest discover -s tests`。装有 Playwright 和 Chromium 时运行 `PYTHONPATH=. python tests/overlap_browser.py`，浏览器测试注入 VAD 帧与模拟上游，覆盖等待补充时旧音频到达、两次附和、改口、叫停。真实字节 ASR 另测通过同一连接上“你好”后等待期间识别“请查一下现在北京几点”。仍需真机外放和回声测试。
+
+## Smart Turn V3.2
+
+Docker 重建会安装 ONNX Runtime 和校验过的模型。直接运行时重新安装 requirements.txt，执行 `python scripts/fetch_vad.py` 并重启。模型加载状态见 `/api/config` 的 `smart_turn`。服务端 CPU 双线程推理，使用 NumPy 提取 Whisper 特征，无需 PyTorch。输入取自原有 WebSocket 的本轮 PCM，不额外上传音频。首轮检查和复查都不结束 ASR。客户端用递增 id 忽略过期评分，仅在提交时发送 `endpoint.stop` 和实际静音毫秒数。旧客户端的 stop 仍按 512 ms 处理。首检超时在静音 512 ms 提交，复查超时在 896 ms 提交。网页显示的往返耗时包括排队和通信。
+
+回归执行 `python -m unittest discover -s tests`、`node tests/endpoint.mjs` 和 `PYTHONPATH=. python tests/overlap_browser.py`。在需要自定义证书的代理环境构建时可传 `docker build --secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt -t echo-agent-web .`，证书只挂载到构建步骤。

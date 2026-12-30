@@ -1,9 +1,15 @@
+import {Endpoint} from '/endpoint.js'
 import {renderTrace} from '/trace.js'
 import {deviceResult, readNotes, saveNotes} from '/device.js'
 const $ = id => document.getElementById(id)
 const tabs = [...document.querySelectorAll('nav button')]
 let mode, active
 const config = await fetch('/api/config').then(r => r.json())
+if (!config.smart_turn) {
+  $('endpoint').value='fixed'
+  $('endpoint').options[0].disabled=true
+  $('endpointStatus').textContent='Smart Turn 未加载，使用固定判停'
+}
 for (const [key, label, name] of [['asr','ASR',config.asr],['llm','Harness',config.model],['llm','Talker',config.talker],['tts','TTS',config.tts]]) {
   const card = document.createElement('div')
   const ready = config.ready[key]
@@ -182,7 +188,7 @@ function startRow(t, round) {
   row.insertCell().textContent=round
   t.cells={}
   t.timings={}
-  for (const key of ['asr','harness','tools','harness_done','talker_start','talker_lead','talker','tts','total']) {
+  for (const key of ['asr','silence','asrFinal','harness','tools','harness_done','talker_start','talker_lead','talker','tts','total']) {
     t.cells[key]=row.insertCell()
     t.cells[key].textContent='—'
   }
@@ -306,6 +312,10 @@ function begin(s,text='',merged=false) {
   const ws=s.socket
   const t = s.turn = {ws,user:bubble('user'),sources:new Set(),played:0,start:performance.now(),
     pending:[],packet:[],frames:0,sentPackets:0,quiet:0,recording:mode==='voice' && !transcribed,question:text,answer:''}
+  if (t.recording) {
+    t.endpoint=new Endpoint(config.smart_turn && $('endpoint').value==='smart')
+    $('endpointStatus').textContent=t.endpoint.label+' · 正在听'
+  }
   show(t.user,text || '…')
   $('round').textContent='第 '+(++s.round)+' 轮'
   startRow(t,s.round)
@@ -338,6 +348,9 @@ function begin(s,text='',merged=false) {
     if ((e.type==='partial' || e.type==='transcript') && e.text.trim())
       mark(t,'asr',performance.now()-t.firstInput)
     switch(e.type) {
+      case 'endpoint.score':
+        if (t.recording && t.endpoint.result(e,t.quiet)) commit(t)
+        break
       case 'overlap.partial':
         if (s.probe) {
           if (e.text.trim()) s.probe.asr ??= performance.now()-s.probe.firstInput
@@ -372,7 +385,11 @@ function begin(s,text='',merged=false) {
         break
       }
       case 'latency': mark(t,e.role,e.ms); break
-      case 'transcript': t.question=e.text; show(t.user,e.text); break
+      case 'transcript':
+        if (t.endpoint) mark(t,'asrFinal',performance.now()-t.start)
+        t.question=e.text
+        show(t.user,e.text)
+        break
       case 'partial': show(t.user,e.text); break
       case 'device.call':
         send(t,JSON.stringify(deviceResult(e,t.allowed)))
@@ -494,7 +511,14 @@ function commit(t) {
   t.start=performance.now()
   $('cancel').hidden=false
   $('hint').textContent='等待时可继续补充，点「打断」可取消'
-  send(t,'stop')
+  if (t.endpoint) {
+    const silence=t.quiet*32
+    mark(t,'silence',silence)
+    $('endpointStatus').textContent=t.endpoint.label+' · 静音 '+silence+' ms'
+    t.cells.total.parentNode.cells[0].title=$('endpointStatus').textContent
+  }
+  if (t.endpoint?.smart) send(t,JSON.stringify({type:'endpoint.stop',silence_ms:t.quiet*32}))
+  else send(t,'stop')
   status('正在转写')
 }
 function append(t,frame) {
@@ -543,7 +567,13 @@ function capture(s,frame,probability) {
   if (t?.recording) {
     append(t,frame)
     t.quiet=probability<.35 ? t.quiet+1 : 0
-    if (t.quiet>=END_SILENCE_FRAMES || t.frames>=1870) commit(t)
+    // OverlapJudge keeps its fixed window so brief acknowledgements aren't split.
+    const action=t.endpoint?t.endpoint.frame(t.quiet):(t.quiet>=END_SILENCE_FRAMES?'stop':null)
+    if (action==='stop' || t.frames>=1870) commit(t)
+    else if (action==='check') {
+      flush(t)
+      send(t,JSON.stringify({type:'endpoint.check',id:t.endpoint.id}))
+    }
     return
   }
   // Keep pre-roll even while waiting for ASR, tools, or the first PCM packet.
