@@ -6,6 +6,8 @@ from pathlib import Path
 import aiohttp
 from aiohttp import web, WSMsgType
 
+from packages.tools import server_tools, tools_enabled
+from packages.tools.device import Device
 from packages.asr.registry import continuous_enabled, open_continuous, selected_asr
 from packages.llm.registry import role_config
 from packages.llm.providers.openai_compatible.client import transport_trace
@@ -52,6 +54,8 @@ async def config(request):
     asr_name, asr = selected_asr()
     tts_name, tts = selected_tts()
     return web.json_response({
+        "tools_enabled": tools_enabled(),
+        "server_tools": [tool.name for tool in server_tools(request.app[HTTP])],
         "continuous": continuous_enabled(), "asr": asr_name, "tts": tts_name, "voice": tts.voice_id(),
         "model": model, "talker": talker, "strategy": "think_first",
         "tts_error": tts.configuration_error() if tts_name == "breeze" else None,
@@ -66,6 +70,7 @@ async def config(request):
 async def voice(request):
     ws = web.WebSocketResponse(max_msg_size=16384, heartbeat=20)
     await ws.prepare(request)
+    device = Device(ws)
     session = CallSession(request.query.get("persistent") == "1", request.query.get("trace") == "1")
     if session.persistent and request.query.get("continuous") == "1":
         session.asr = open_continuous(request.app[HTTP])
@@ -77,6 +82,9 @@ async def voice(request):
                 start = json.loads(msg.data)
                 if not isinstance(start, dict):
                     raise ValueError()
+                if start.get("type") == "device.result":
+                    device.resolve(start)
+                    continue
                 if start.get("type") == "cancel" and session.persistent:
                     if task:
                         task.cancel()
@@ -91,7 +99,7 @@ async def voice(request):
                 if task and (not session.persistent or not task.done()):
                     raise ValueError()
                 queue = asyncio.Queue(maxsize=320)
-                flow = ThinkFirst()
+                flow = ThinkFirst(device.tools(start.get("device_tools", [])))
                 task = asyncio.create_task(turn(ws, request.app[HTTP], start, queue, flow, session))
                 recording = start.get("mode") == "voice"
                 size = 0
@@ -130,9 +138,9 @@ def create_app():
     async def page(request):
         return web.FileResponse(WEB / {"": "index.html", "loopback": "loopback.html",
                                        "mic.js": "mic.js", "app.js": "app.js",
-                                       "speech.js":"speech.js"}[request.path[1:]])
+                                       "speech.js":"speech.js", "device.js":"device.js"}[request.path[1:]])
 
-    for path in ("/", "/loopback", "/mic.js", "/app.js", "/speech.js"):
+    for path in ("/", "/loopback", "/mic.js", "/app.js", "/speech.js", "/device.js"):
         app.router.add_get(path, page)
     if (WEB / "vad").is_dir():
         app.router.add_static("/vad/", WEB / "vad")

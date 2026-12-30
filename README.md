@@ -1,6 +1,6 @@
 # Echo Agent
 
-点击一次「开始通话」，授权麦克风后即可连续对话。停顿后，Harness 流式生成回答要点，Alicization 的 TwsTurnEngine 按 Think-First 策略调度独立的 Talker 请求，Breeze 在同一轮内持续接收文本并流式返回音频。浏览器通过 WebSocket 回传已播样本数。短回答也经过 Talker。长回答可在 Harness 完成前开口，具体取决于两路模型速度。当前支持只读时间查询，未接入 VoxTurn 或 Realtime。
+点击一次「开始通话」，授权麦克风后即可连续对话。停顿后，Harness 流式生成回答要点，Alicization 的 TwsTurnEngine 按 Think-First 策略调度独立的 Talker 请求，Breeze 在同一轮内持续接收文本并流式返回音频。浏览器通过 WebSocket 回传已播样本数。短回答也经过 Talker。长回答可在 Harness 完成前开口，具体取决于两路模型速度。支持时钟、搜索、天气、设备计算和个人记忆检索，未接入 VoxTurn 或 Realtime。
 
 云端实测记录与复测步骤见 [HANDOFF.md](HANDOFF.md)。
 
@@ -18,13 +18,37 @@ Breeze 在识别时提前连接，跨轮复用，每条回复使用独立的 tur
 
 ## Agent Loop
 
-在「文字对话」或「语音通话」中问「请查一下现在北京几点」。支持 OpenAI 风格流式 function calling 的模型可以选择调用 `current_time`。在网页轨迹中查找「调用 current_time · 完成 current_time」，确认模型实际使用了工具。时间来自服务器系统时钟，按指定 IANA 时区转换。模型不支持工具或需要对比延迟时，在环境中设置 `HARNESS_CLOCK=0` 并重建容器。工具调用会增加模型请求和费用。
+在「文字对话」或「语音通话」中问「请查一下现在北京几点」。支持 OpenAI 风格流式 function calling 的模型可以选择调用 `current_time`。在网页轨迹中查找「调用 current_time · 完成 current_time」，确认模型实际使用了工具。时间来自服务器系统时钟，按指定 IANA 时区转换。模型不支持工具或需要对比延迟时，在环境中设置 `HARNESS_TOOLS=0` 并重建容器。工具调用会增加模型请求和费用。
 
 - `packages/harness/agent.py` 参考 [Pi Agent Loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts) 用 Python 实现。调用方注入流式模型与工具。一次 run 使用独立消息列表，逐步执行模型请求、工具回填和后续请求，最多 6 步、12 次工具调用。最后一步不再执行新工具。跨轮仍沿用浏览器历史。
 - `packages/harness/tools.py` 只执行显式注册的工具，按顺序校验参数、执行并返回结果。每次限时 10 秒。具体工具位于 `packages/tools/`。Android 操作只在测试中模拟，目前未接入设备。
 - `packages/llm/agent_model.py` 转换消息协议。OpenAI 兼容适配器按 index 拼接工具参数，收到完整的 tool_calls 结束标识后才交给循环。普通文本保持流式传递，无需额外的模型路由请求。
-- `integrations/alicization/tws_backend.py` 将文本增量交给 Think-First。工具事件只向网页发送名称、阶段与步数，原始工具结果回填给 Harness 模型。Talker 无工具执行权限。模型可以转述结果，工具调用前输出的普通文本也会实时进入要点流。
+- `integrations/alicization/tws_backend.py` 将文本增量交给 Think-First。工具轨迹展示名称、阶段、执行位置和耗时。设备端只接收本次工具所需的参数。结果回填给 Harness 模型。Talker 无工具执行权限。模型可以转述结果，工具调用前输出的普通文本也会实时进入要点流。
 - 运行 `python -m unittest discover -s tests` 可离线验证多步调用、参数错误、取消、截断处理和语音链路。
+
+## 桌面端与设备工具
+
+在仓库根目录运行以下命令。Python 启动器只使用标准库，PC 端需要 Edge、Chrome 或 Chromium。服务端沿用下文的 Docker 与密钥配置。
+
+```sh
+git submodule update --init vendor/Alicization
+docker compose up -d --build --wait
+python -m clients.desktop
+```
+
+Windows 也可在服务启动后双击 `clients/desktop/Echo.cmd`。首次通话需授权麦克风。客户端使用独立应用窗口，共用 Web 界面和音频链路。窗口有焦点时 Alt+Enter 接通或挂断，Alt+M 静音或恢复，Esc 打断当前回复。精简视图只显示通话、波形与状态，窗口尺寸能否自动调整取决于浏览器。关闭窗口会结束通话，Docker 服务继续运行。
+
+| 执行位置 | 工具 | 试用方式 |
+| --- | --- | --- |
+| 本机 | calculator | “请用计算器算一下 128 乘以 7 再打八五折。” 使用 JS 浮点四则、括号和整数幂，不适合财务精算。 |
+| 本机 | memory_search | 展开「工具与本机记忆」，每行保存一条，例如「咖啡不加糖」。再问「查一下记忆，我喝咖啡加糖吗？」 |
+| 服务端 | web_search | “搜索 DeepSeek 官网。” 默认使用免密钥 Bing RSS，部分网络可能无结果或相关性差。设置 TAVILY_API_KEY 切换到 Tavily，可能计费。 |
+| 服务端 | get_weather | “上海明天会下雨吗？” Open-Meteo 提供当前天气和今明后三天预报，常用城市直接定位，其他城市需访问其地理编码服务，同名城市使用首个结果。 |
+| 服务端 | current_time | “北京现在几点？” |
+
+桌面端配置目录为 `~/.echo-agent/desktop`，与普通浏览器隔离。记忆仅检索手动保存的笔记，按关键词匹配，最多返回 3 行，每行前 300 个字符。原文以明文存放在该客户端 localStorage 中，清空后保存即可删除。查询命中的片段会进入服务端和云端模型的上下文，回答可能引用它们。不要保存敏感内容。搜索关键词与天气位置会发往第三方，如需关闭联网工具可设置 `HARNESS_ONLINE=0`。旧配置 `HARNESS_CLOCK=0` 在未指定 HARNESS_TOOLS 时仍关闭全部工具。
+
+每轮起始消息中的 `device_tools` 只声明名称，参数规范固定在服务端。只有客户端声明过的白名单工具会暴露给模型。服务端在原 WebSocket 上发送 `device.call`，客户端按请求 ID 返回 `device.result`。5 秒超时，迟到、重复和跨连接结果不生效。旧客户端仍可只用服务端工具。延迟表中的工具累计包含设备通信往返，可能计入 Harness 要点首字，不能重复相加。
 
 ## 快速开始
 

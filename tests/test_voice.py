@@ -102,6 +102,28 @@ def doubles(log, release=None, connections=None):
                 answer = "听到了。"
         else:
             log.append(("llm", text))
+            if text in ("测试设备", "测试混合"):
+                mixed = text == "测试混合"
+                names = [t["function"]["name"] for t in body["tools"]]
+                assert "calculator" in names and "memory_search" in names
+                assert "not_registered" not in names
+                if mixed:
+                    assert "current_time" in names
+                    assert "web_search" not in names and "get_weather" not in names
+                calls = [{"index": i, "id": f"dev{i}", "type": "function",
+                          "function": {"name": name, "arguments": json.dumps(args)}}
+                         for i, (name, args) in enumerate(([("current_time", {"timezone":"UTC"})] if mixed else []) + [
+                             ("calculator", {"expression": "6*7"}),
+                             ("memory_search", {"query": "咖啡"}),
+                         ])]
+                chunk = {"choices": [{"delta": {"tool_calls": calls}, "finish_reason": "tool_calls"}]}
+                return web.Response(content_type="text/event-stream",
+                                    text="data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n")
+            if body["messages"][-1].get("tool_call_id") in ("dev1", "dev2"):
+                if body["messages"][-1]["tool_call_id"] == "dev2":
+                    assert body["messages"][-3]["content"].endswith("+00:00")
+                assert [m["content"] for m in body["messages"][-2:]] == ["42", "咖啡不加糖"]
+                return web.Response(content_type="text/event-stream", text=sse("已查询。")+"data: [DONE]\n\n")
             if text in ("北京几点", "截断工具"):
                 assert body["tools"][0]["function"]["name"] == "current_time"
                 chunks = [
@@ -182,6 +204,37 @@ class VoiceTest(AioHTTPTestCase):
             "NO_PROXY":"127.0.0.1,localhost",
         }, clear=True))
         return create_app()
+
+    async def test_offline_mixed_tools(self):
+        os.environ["HARNESS_ONLINE"] = "0"
+        await self.check_devices("测试混合")
+
+    async def test_device_calls_roundtrip(self):
+        await self.check_devices("测试设备")
+
+    async def check_devices(self, prompt):
+        stages = []
+        async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:
+            await ws.send_json({"mode": "text", "text": prompt,
+                                "device_tools": ["calculator", "memory_search", "not_registered"]})
+            names = []
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                e = msg.json()
+                self.assertNotEqual(e["type"], "error")
+                if e["type"] == "device.call":
+                    names.append(e["name"])
+                    result = {"calculator": "42", "memory_search": "咖啡不加糖"}[e["name"]]
+                    await ws.send_json({"type":"device.result", "id":"old", "ok":True, "result":"bad"})
+                    await ws.send_json({"type":"device.result", "id":e["id"], "ok":True, "result":result})
+                if e["type"] == "tool":
+                    if e["phase"] == "tool.end":
+                        stages.append(e["location"])
+                    self.assertGreaterEqual(e["ms"], 0)
+            self.assertEqual(names, ["calculator", "memory_search"])
+            self.assertEqual(stages, (["server"] if prompt == "测试混合" else []) + ["device", "device"])
+            self.assertIn(("talker", "已查询。"), self.log)
 
     async def test_streamed_clock_via_think_first(self):
         async with asyncio.timeout(5), self.client.ws_connect("/api/turn") as ws:

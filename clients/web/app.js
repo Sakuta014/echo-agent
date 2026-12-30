@@ -1,3 +1,4 @@
+import {deviceResult, readNotes, saveNotes} from '/device.js'
 const $ = id => document.getElementById(id)
 const tabs = [...document.querySelectorAll('nav button')]
 let mode, active
@@ -12,6 +13,43 @@ for (const [key, label, name] of [['asr','ASR',config.asr],['llm','Harness',conf
   $('providers').append(card)
 }
 $('meta').textContent = '音色 ID · ' + config.voice
+const desktop=new URLSearchParams(location.search).get('desktop')==='1'
+if (desktop) {
+  document.title='Echo · 桌面通话'
+  document.body.classList.add('desktop')
+  $('compact').hidden=$('shortcuts').hidden=false
+  $('compact').onclick=()=>{
+    const mini=document.body.classList.toggle('compact')
+    $('compact').textContent=mini?'完整视图':'精简视图'
+    window.resizeTo(mini?420:980,mini?660:840)
+  }
+  window.addEventListener('keydown',e=>{
+    if (e.repeat || e.isComposing || e.target.tagName==='TEXTAREA') return
+    if (e.altKey && e.key==='Enter' && mode==='voice') $('go').click()
+    if (e.altKey && e.code==='KeyM' && !$('mute').hidden) $('mute').click()
+    if (e.key==='Escape' && !$('cancel').hidden) $('cancel').click()
+  })
+}
+function capabilities() {
+  if (!config.tools_enabled) return []
+  return readNotes()?['calculator','memory_search']:['calculator']
+}
+function showTools() {
+  if (!config.tools_enabled) {
+    $('deviceInfo').textContent='服务端已关闭工具调用'
+    return
+  }
+  $('deviceInfo').textContent='本机 · '+capabilities().join(' / ')+'　服务端 · '+config.server_tools.join(' / ')
+}
+$('notes').value=readNotes()
+showTools()
+$('saveNotes').onclick=()=>{
+  try {
+    saveNotes($('notes').value)
+    showTools()
+    $('noteState').textContent=readNotes()?'已保存，下轮可检索':'已清空'
+  } catch { $('noteState').textContent='保存失败，请检查本机存储权限' }
+}
 const missing = Object.keys(config.ready).filter(k=>!config.ready[k])
 $('summary').textContent += config.tts_error ? ' · ' + config.tts_error :
   missing.length ? ' · 缺少 ' + missing.join('、').toUpperCase() : ' · 已配置'
@@ -88,6 +126,7 @@ function choose(next) {
     tab.disabled = false
     tab.setAttribute('aria-pressed',String(tab.dataset.mode===mode))
   }
+  if (desktop) $('compact').hidden=mode!=='voice'
   const voice = mode==='voice'
   $('visual').hidden = $('clock').hidden = !voice
   $('input').hidden = voice
@@ -123,7 +162,7 @@ function startRow(t, round) {
   row.insertCell().textContent=round
   t.cells={}
   t.timings={}
-  for (const key of ['asr','harness','harness_done','talker_start','talker_lead','talker','tts','total']) {
+  for (const key of ['asr','harness','tools','harness_done','talker_start','talker_lead','talker','tts','total']) {
     t.cells[key]=row.insertCell()
     t.cells[key].textContent='—'
   }
@@ -252,7 +291,8 @@ function begin(s,text='') {
   ws.binaryType='arraybuffer'
   ws.onopen=()=>{
     if (s.turn!==t) return
-    ws.send(JSON.stringify({mode,text,history:s.history}))
+    t.allowed=capabilities()
+    ws.send(JSON.stringify({mode,text,history:s.history,device_tools:t.allowed}))
     for (const data of t.pending) send(t,data)
     t.pending=[]
   }
@@ -274,9 +314,18 @@ function begin(s,text='') {
       case 'latency': mark(t,e.role,e.ms); break
       case 'transcript': t.question=e.text; show(t.user,e.text); break
       case 'partial': show(t.user,e.text); break
+      case 'device.call':
+        send(t,JSON.stringify(deviceResult(e,t.allowed)))
+        break
       case 'tool': {
         const action={'tool.start':'调用','tool.end':'完成','tool.error':'失败'}[e.phase]
-        $('trace').textContent+=' · '+action+' '+e.name
+        if (e.phase!=='tool.start') {
+          t.toolMs=(t.toolMs||0)+e.ms
+          t.cells.tools.textContent=t.toolMs
+        }
+        const place=e.location==='device'?'本机':'服务端'
+        const elapsed=e.phase==='tool.start'?'':' '+e.ms+' ms'
+        $('trace').textContent+=' · '+place+action+' '+e.name+elapsed
         break
       }
       case 'tws': {
